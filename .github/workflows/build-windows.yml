@@ -4,76 +4,95 @@ name: Build ScamMixer Windows Installer
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [ main ]
   pull_request:
-    branches:
-      - main
-
-permissions:
-  contents: read
+    branches: [ main ]
 
 concurrency:
   group: scammixer-windows-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build-windows:
-    name: Build Windows x64
+    name: Build Windows x64 Installer
     runs-on: windows-latest
-    timeout-minutes: 45
 
     steps:
-      # 1. Repository
+      # --------------------------------------------------
+      # 1. Repository und Build-Umgebung
+      # --------------------------------------------------
+
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      # 2. .NET SDK (matches current net8.0-windows project)
-      - name: Setup .NET SDK
+      - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
 
-      # 3. Native C++ compiler
-      - name: Setup MSVC x64
+      - name: Setup MSVC x64 Environment
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
 
-      - name: Verify Build Tools
+      - name: Ensure Ninja is installed
         shell: pwsh
         run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            choco install ninja -y --no-progress
+          }
+
+          ninja --version
           cmake --version
           cl
-          dotnet --info
 
-      # 4. Configure C++ engine
-      - name: Configure CMake
+      # --------------------------------------------------
+      # 2. C++20 Audio Engine und Tests
+      # --------------------------------------------------
+
+      - name: Configure C++ Engine with Ninja
         shell: pwsh
         run: |
+          New-Item -ItemType Directory -Force -Path build-logs | Out-Null
+
           cmake -S . -B build-engine `
-            -G "Visual Studio 17 2022" `
-            -A x64 `
-            -DSCAMMIXER_BUILD_TESTS=ON
+            -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DSCAMMIXER_BUILD_TESTS=ON `
+            2>&1 | Tee-Object -FilePath build-logs/cmake-configure.log
 
-      # 5. Compile C++ engine
-      - name: Build C++ Audio Engine
+          if ($LASTEXITCODE -ne 0) {
+            throw "CMake configuration failed."
+          }
+
+      - name: Build C++20 Audio Engine
         shell: pwsh
         run: |
-          cmake --build build-engine `
-            --config Release `
-            --parallel 2
+          cmake --build build-engine --parallel 2 `
+            2>&1 | Tee-Object -FilePath build-logs/cmake-build.log
 
-      # 6. Run unit tests
-      - name: Run C++ Tests
+          if ($LASTEXITCODE -ne 0) {
+            throw "C++ build failed."
+          }
+
+      - name: Run C++ Core Unit and Stress Tests
         shell: pwsh
         run: |
-          ctest --test-dir build-engine `
-            -C Release `
-            --output-on-failure
+          ctest --test-dir build-engine --output-on-failure `
+            2>&1 | Tee-Object -FilePath build-logs/ctest.log
 
-      # 7. Publish native WPF application
-      - name: Publish WPF Application
+          if ($LASTEXITCODE -ne 0) {
+            throw "C++ tests failed."
+          }
+
+      # --------------------------------------------------
+      # 3. Native WPF Anwendung veröffentlichen
+      # --------------------------------------------------
+
+      - name: Publish Native .NET 8 WPF Application
         shell: pwsh
         run: |
           dotnet publish gui/ScamMixer.App/ScamMixer.App.csproj `
@@ -81,70 +100,81 @@ jobs:
             -r win-x64 `
             --self-contained true `
             -p:Platform=x64 `
+            -p:PublishSingleFile=false `
             -o dist-package/app
 
           if ($LASTEXITCODE -ne 0) {
-            throw "WPF publish failed."
+            throw ".NET publish failed."
           }
 
-      # 8. Locate and copy native engine DLL
-      - name: Stage Audio Engine DLL
+      # --------------------------------------------------
+      # 4. Native Audio Engine DLL bereitstellen
+      # --------------------------------------------------
+
+      - name: Stage ScamMixer.Engine.dll
         shell: pwsh
         run: |
-          $dll = Get-ChildItem `
-            -Path build-engine `
+          $dll = Get-ChildItem -Path "build-engine" `
             -Filter "ScamMixer.Engine.dll" `
-            -Recurse |
+            -Recurse `
+            -File |
             Select-Object -First 1
 
           if (-not $dll) {
-            throw "ScamMixer.Engine.dll was not generated."
+            throw "ScamMixer.Engine.dll was not found."
           }
 
-          New-Item -ItemType Directory `
-            -Force -Path "dist-package/app" | Out-Null
+          New-Item -ItemType Directory -Force `
+            -Path "dist-package/app" | Out-Null
 
-          Copy-Item $dll.FullName `
-            "dist-package/app/ScamMixer.Engine.dll" -Force
+          Copy-Item $dll.FullName "dist-package/app/" -Force
 
-          Write-Host "Engine DLL staged successfully."
+          Write-Host "Engine DLL copied from: $($dll.FullName)"
 
-      # 9. Fetch signed virtual audio driver
-      - name: Fetch Virtual Audio Driver
+      # --------------------------------------------------
+      # 5. Virtuellen Audiotreiber herunterladen
+      # --------------------------------------------------
+
+      - name: Fetch SignPath-Signed MIT Virtual Audio Driver
         shell: pwsh
         run: |
           ./driver/scripts/Fetch-SignedOpenSourceDriver.ps1 `
             -OutputDir "dist-package/driver"
 
-          $inf = Get-ChildItem `
-            -Path "dist-package/driver" `
+          $inf = Get-ChildItem -Path "dist-package/driver" `
             -Filter "*.inf" `
-            -Recurse
+            -Recurse `
+            -File |
+            Select-Object -First 1
 
           if (-not $inf) {
-            throw "No driver INF file found."
+            throw "No driver INF file was found."
           }
 
-      # 10. Install Inno Setup
-      - name: Setup Inno Setup
+          Write-Host "Driver INF found: $($inf.FullName)"
+
+      # --------------------------------------------------
+      # 6. Inno Setup installieren und Installer bauen
+      # --------------------------------------------------
+
+      - name: Install Inno Setup 6
         shell: pwsh
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 
           if (-not (Test-Path $iscc)) {
-            choco install innosetup `
-              --yes `
-              --no-progress
+            choco install innosetup -y --no-progress
           }
 
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+
           if (-not (Test-Path $iscc)) {
-            throw "Inno Setup compiler ISCC.exe not found."
+            throw "Inno Setup compiler ISCC.exe was not found."
           }
 
           Write-Host "Inno Setup found: $iscc"
 
-      # 11. Build installer
-      - name: Compile ScamMixer Installer
+      - name: Build ScamMixer Setup EXE
         shell: pwsh
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
@@ -155,18 +185,23 @@ jobs:
             throw "Inno Setup compilation failed."
           }
 
-          $installer = Get-ChildItem `
-            -Path "dist-installer" `
-            -Filter "*.exe"
+          $installer = Get-ChildItem -Path "dist-installer" `
+            -Filter "*.exe" `
+            -File |
+            Select-Object -First 1
 
           if (-not $installer) {
             throw "Installer EXE was not generated."
           }
 
-          Get-ChildItem dist-installer
+          Write-Host "Installer successfully created:"
+          Write-Host $installer.FullName
 
-      # 12. Upload final installer
-      - name: Upload ScamMixer Installer
+      # --------------------------------------------------
+      # 7. Fertigen Installer als Artifact bereitstellen
+      # --------------------------------------------------
+
+      - name: Upload ScamMixer Setup EXE
         uses: actions/upload-artifact@v4
         with:
           name: ScamMixer-Setup-win-x64
@@ -174,16 +209,19 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      # 13. Upload diagnostic files if build fails
+      # --------------------------------------------------
+      # 8. Fehlerdiagnose bei fehlgeschlagenem Build
+      # --------------------------------------------------
+
       - name: Upload Build Diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: ScamMixer-Build-Diagnostics
           path: |
-            build-engine/CMakeFiles/CMakeConfigureLog.yaml
-            build-engine/CMakeFiles/**/*.log
+            build-logs/
+            build-engine/
             dist-package/
-          if-no-files-found: ignore
+          if-no-files-found: warn
           retention-days: 7
           
