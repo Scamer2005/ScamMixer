@@ -1,70 +1,189 @@
+
 name: Build ScamMixer Windows Installer
 
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches:
+      - main
   pull_request:
-    branches: [ main ]
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scammixer-windows-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-windows:
+    name: Build Windows x64
     runs-on: windows-latest
+    timeout-minutes: 45
 
     steps:
+      # 1. Repository
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup .NET 8 SDK
+      # 2. .NET SDK (matches current net8.0-windows project)
+      - name: Setup .NET SDK
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
 
-      - name: Setup MSVC x64 Environment
+      # 3. Native C++ compiler
+      - name: Setup MSVC x64
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
 
-      - name: Configure & Build C++20 Audio Engine + Core Tests
+      - name: Verify Build Tools
+        shell: pwsh
         run: |
-          cmake -B build-engine -G "Visual Studio 17 2022" -A x64 -DSCAMMIXER_BUILD_TESTS=ON
-          cmake --build build-engine --config Release --parallel
+          cmake --version
+          cl
+          dotnet --info
 
-      - name: Run C++20 Core Unit & Stress Tests
+      # 4. Configure C++ engine
+      - name: Configure CMake
+        shell: pwsh
         run: |
-          ctest --test-dir build-engine -C Release --output-on-failure
+          cmake -S . -B build-engine `
+            -G "Visual Studio 17 2022" `
+            -A x64 `
+            -DSCAMMIXER_BUILD_TESTS=ON
 
-      - name: Publish Native .NET 8 WPF Application (Self-Contained x64)
+      # 5. Compile C++ engine
+      - name: Build C++ Audio Engine
+        shell: pwsh
+        run: |
+          cmake --build build-engine `
+            --config Release `
+            --parallel 2
+
+      # 6. Run unit tests
+      - name: Run C++ Tests
+        shell: pwsh
+        run: |
+          ctest --test-dir build-engine `
+            -C Release `
+            --output-on-failure
+
+      # 7. Publish native WPF application
+      - name: Publish WPF Application
+        shell: pwsh
         run: |
           dotnet publish gui/ScamMixer.App/ScamMixer.App.csproj `
             -c Release `
             -r win-x64 `
             --self-contained true `
-            -p:PublishSingleFile=false `
+            -p:Platform=x64 `
             -o dist-package/app
 
-      - name: Stage ScamMixer.Engine.dll alongside GUI
-        run: |
-          Copy-Item "build-engine/bin/Release/ScamMixer.Engine.dll" "dist-package/app/" -Force
+          if ($LASTEXITCODE -ne 0) {
+            throw "WPF publish failed."
+          }
 
-      - name: Fetch SignPath-Signed MIT Virtual Audio Driver
+      # 8. Locate and copy native engine DLL
+      - name: Stage Audio Engine DLL
         shell: pwsh
         run: |
-          ./driver/scripts/Fetch-SignedOpenSourceDriver.ps1 -OutputDir "dist-package/driver"
+          $dll = Get-ChildItem `
+            -Path build-engine `
+            -Filter "ScamMixer.Engine.dll" `
+            -Recurse |
+            Select-Object -First 1
 
-      - name: Build ScamMixer-Setup.exe with Inno Setup 6
+          if (-not $dll) {
+            throw "ScamMixer.Engine.dll was not generated."
+          }
+
+          New-Item -ItemType Directory `
+            -Force -Path "dist-package/app" | Out-Null
+
+          Copy-Item $dll.FullName `
+            "dist-package/app/ScamMixer.Engine.dll" -Force
+
+          Write-Host "Engine DLL staged successfully."
+
+      # 9. Fetch signed virtual audio driver
+      - name: Fetch Virtual Audio Driver
+        shell: pwsh
+        run: |
+          ./driver/scripts/Fetch-SignedOpenSourceDriver.ps1 `
+            -OutputDir "dist-package/driver"
+
+          $inf = Get-ChildItem `
+            -Path "dist-package/driver" `
+            -Filter "*.inf" `
+            -Recurse
+
+          if (-not $inf) {
+            throw "No driver INF file found."
+          }
+
+      # 10. Install Inno Setup
+      - name: Setup Inno Setup
         shell: pwsh
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+
           if (-not (Test-Path $iscc)) {
-            choco install innosetup -y --no-progress
-            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            choco install innosetup `
+              --yes `
+              --no-progress
           }
+
+          if (-not (Test-Path $iscc)) {
+            throw "Inno Setup compiler ISCC.exe not found."
+          }
+
+          Write-Host "Inno Setup found: $iscc"
+
+      # 11. Build installer
+      - name: Compile ScamMixer Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+
           & $iscc "installer/ScamMixer.iss"
 
-      - name: Upload ScamMixer-Setup.exe Artifact
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup compilation failed."
+          }
+
+          $installer = Get-ChildItem `
+            -Path "dist-installer" `
+            -Filter "*.exe"
+
+          if (-not $installer) {
+            throw "Installer EXE was not generated."
+          }
+
+          Get-ChildItem dist-installer
+
+      # 12. Upload final installer
+      - name: Upload ScamMixer Installer
         uses: actions/upload-artifact@v4
         with:
           name: ScamMixer-Setup-win-x64
           path: dist-installer/*.exe
+          if-no-files-found: error
           retention-days: 30
+
+      # 13. Upload diagnostic files if build fails
+      - name: Upload Build Diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScamMixer-Build-Diagnostics
+          path: |
+            build-engine/CMakeFiles/CMakeConfigureLog.yaml
+            build-engine/CMakeFiles/**/*.log
+            dist-package/
+          if-no-files-found: ignore
+          retention-days: 7
+          
