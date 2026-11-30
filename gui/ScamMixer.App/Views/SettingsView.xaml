@@ -1,0 +1,211 @@
+<UserControl x:Class="ScamMixer.App.Views.SettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:views="clr-namespace:ScamMixer.App.Views">
+    <Border Background="{StaticResource BgPrimaryBrush}" Padding="24">
+        <Grid MaxWidth="880">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <!-- Header -->
+            <DockPanel Grid.Row="0" Margin="0,0,0,18">
+                <Button DockPanel.Dock="Right"
+                        Content="Zurück zum Mixer"
+                        Command="{Binding CloseSettingsCommand}"
+                        Style="{StaticResource FlatActionButtonStyle}"/>
+                <StackPanel>
+                    <TextBlock Text="ScamMixer Einstellungen"
+                               Foreground="{StaticResource TextPrimaryBrush}"
+                               FontSize="20" FontWeight="Bold"/>
+                    <TextBlock Text="Audio-Routing, Echtzeit-Latenz, Treibermodi und Systemverhalten"
+                               Foreground="{StaticResource TextSecondaryBrush}"
+                               FontSize="12" Margin="0,3,0,0"/>
+                </StackPanel>
+            </DockPanel>
+
+            <!-- Settings Cards -->
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <!-- Audio Engine Performance -->
+                    <Border Background="{StaticResource BgSurfaceBrush}"
+                            BorderBrush="{StaticResource BorderSubtleBrush}"
+                            BorderThickness="1" CornerRadius="10" Padding="18" Margin="0,0,0,14">
+                        <StackPanel>
+                            <TextBlock Text="AUDIO-ENGINE &amp; LATENZ"
+                                       Foreground="{StaticResource AccentTealBrush}"
+                                       FontSize="11.5" FontWeight="Bold" Margin="0,0,0,12"/>
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="16"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="16"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="Master Sample Rate" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11.5" Margin="0,0,0,6"/>
+                                    <ComboBox ItemsSource="{x:Static views:SettingsCatalog.SampleRates}"
+                                              DisplayMemberPath="Label" SelectedValuePath="Value"
+                                              SelectedValue="{Binding SelectedSampleRate, Mode=TwoWay}"
+                                              Style="{StaticResource DarkComboBoxStyle}"/>
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="Latenz-Preset" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11.5" Margin="0,0,0,6"/>
+                                    <ComboBox ItemsSource="{x:Static views:SettingsCatalog.LatencyPresets}"
+                                              DisplayMemberPath="Label" SelectedValuePath="Value"
+                                              SelectedValue="{Binding SelectedLatencyPreset, Mode=TwoWay}"
+                                              Style="{StaticResource DarkComboBoxStyle}"/>
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="4">
+                                    <TextBlock Text="Manuelle Buffergröße" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11.5" Margin="0,0,0,6"/>
+                                    <ComboBox ItemsSource="{x:Static views:SettingsCatalog.BufferSizes}"
+                                              DisplayMemberPath="Label" SelectedValuePath="Value"
+                                              SelectedValue="{Binding CustomBufferFrames, Mode=TwoWay}"
+                                              Style="{StaticResource DarkComboBoxStyle}"/>
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Hardware Assignments & Driver Modes -->
+                    <Border Background="{StaticResource BgSurfaceBrush}"
+                            BorderBrush="{StaticResource BorderSubtleBrush}"
+                            BorderThickness="1" CornerRadius="10" Padding="18" Margin="0,0,0,14">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,12">
+                                <Button DockPanel.Dock="Right"
+                                        Content="Geräte neu erkennen"
+                                        Command="{Binding RefreshDevicesCommand}"
+                                        Style="{StaticResource FlatActionButtonStyle}"/>
+                                <TextBlock Text="GERÄTEZUWEISUNG &amp; TREIBERMODUS"
+                                           Foreground="{StaticResource AccentTealBrush}"
+                                           FontSize="11.5" FontWeight="Bold" VerticalAlignment="Center"/>
+                            </DockPanel>
+
+                            <!-- HW Input 1 -->
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="140"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="12"/>
+                                    <ColumnDefinition Width="180"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Hardware Input 1" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                                <ComboBox Grid.Column="1" ItemsSource="{Binding Inputs[0].AvailableDevices}"
+                                          SelectedItem="{Binding Inputs[0].SelectedDevice, Mode=TwoWay}"
+                                          DisplayMemberPath="Name" Style="{StaticResource DarkComboBoxStyle}"/>
+                                <ComboBox Grid.Column="3" ItemsSource="{x:Static views:SettingsCatalog.BackendModes}"
+                                          DisplayMemberPath="Label" SelectedValuePath="Value"
+                                          SelectedValue="{Binding Inputs[0].BackendMode, Mode=TwoWay}"
+                                          Style="{StaticResource DarkComboBoxStyle}"/>
+                            </Grid>
+
+                            <!-- HW Input 2 -->
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="140"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="12"/>
+                                    <ColumnDefinition Width="180"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Hardware Input 2" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                                <ComboBox Grid.Column="1" ItemsSource="{Binding Inputs[1].AvailableDevices}"
+                                          SelectedItem="{Binding Inputs[1].SelectedDevice, Mode=TwoWay}"
+                                          DisplayMemberPath="Name" Style="{StaticResource DarkComboBoxStyle}"/>
+                                <ComboBox Grid.Column="3" ItemsSource="{x:Static views:SettingsCatalog.BackendModes}"
+                                          DisplayMemberPath="Label" SelectedValuePath="Value"
+                                          SelectedValue="{Binding Inputs[1].BackendMode, Mode=TwoWay}"
+                                          Style="{StaticResource DarkComboBoxStyle}"/>
+                            </Grid>
+
+                            <!-- HW Input 3 -->
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="140"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="12"/>
+                                    <ColumnDefinition Width="180"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Hardware Input 3" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                                <ComboBox Grid.Column="1" ItemsSource="{Binding Inputs[2].AvailableDevices}"
+                                          SelectedItem="{Binding Inputs[2].SelectedDevice, Mode=TwoWay}"
+                                          DisplayMemberPath="Name" Style="{StaticResource DarkComboBoxStyle}"/>
+                                <ComboBox Grid.Column="3" ItemsSource="{x:Static views:SettingsCatalog.BackendModes}"
+                                          DisplayMemberPath="Label" SelectedValuePath="Value"
+                                          SelectedValue="{Binding Inputs[2].BackendMode, Mode=TwoWay}"
+                                          Style="{StaticResource DarkComboBoxStyle}"/>
+                            </Grid>
+
+                            <!-- HW Output -->
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="140"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="12"/>
+                                    <ColumnDefinition Width="180"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Hardware Output" Foreground="{StaticResource AccentTealBrush}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <ComboBox Grid.Column="1" ItemsSource="{Binding Outputs[0].AvailableDevices}"
+                                          SelectedItem="{Binding Outputs[0].SelectedDevice, Mode=TwoWay}"
+                                          DisplayMemberPath="Name" Style="{StaticResource DarkComboBoxStyle}"/>
+                                <ComboBox Grid.Column="3" ItemsSource="{x:Static views:SettingsCatalog.BackendModes}"
+                                          DisplayMemberPath="Label" SelectedValuePath="Value"
+                                          SelectedValue="{Binding Outputs[0].BackendMode, Mode=TwoWay}"
+                                          Style="{StaticResource DarkComboBoxStyle}"/>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Behavior & Tray -->
+                    <Border Background="{StaticResource BgSurfaceBrush}"
+                            BorderBrush="{StaticResource BorderSubtleBrush}"
+                            BorderThickness="1" CornerRadius="10" Padding="18">
+                        <StackPanel>
+                            <TextBlock Text="SYSTEMVERHALTEN &amp; PERSISTENZ"
+                                       Foreground="{StaticResource AccentTealBrush}"
+                                       FontSize="11.5" FontWeight="Bold" Margin="0,0,0,12"/>
+
+                            <CheckBox Content="Audiogeräte bei Hot-Plug automatisch neu erkennen und wiederverbinden"
+                                      IsChecked="{Binding AutoDetectDevices, Mode=TwoWay}"
+                                      Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,8"/>
+                            <CheckBox Content="ScamMixer automatisch mit Windows starten"
+                                      IsChecked="{Binding AutostartWithWindows, Mode=TwoWay}"
+                                      Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,8"/>
+                            <CheckBox Content="Beim Schließen / Minimieren in den Windows System-Tray verschieben"
+                                      IsChecked="{Binding MinimizeToTray, Mode=TwoWay}"
+                                      Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,8"/>
+                            <CheckBox Content="Minimiert im System-Tray starten"
+                                      IsChecked="{Binding StartMinimized, Mode=TwoWay}"
+                                      Foreground="{StaticResource TextPrimaryBrush}"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- Footer Actions -->
+            <DockPanel Grid.Row="2" Margin="0,16,0,0">
+                <Button DockPanel.Dock="Left"
+                        Content="Standardwerte zurücksetzen"
+                        Command="{Binding ResetDefaultsCommand}"
+                        Style="{StaticResource FlatActionButtonStyle}"/>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button Content="Abbrechen"
+                            Command="{Binding CloseSettingsCommand}"
+                            Style="{StaticResource FlatActionButtonStyle}"
+                            Margin="0,0,10,0"/>
+                    <Button Content="Übernehmen &amp; Speichern"
+                            Command="{Binding SaveSettingsCommand}"
+                            Background="#134E4A" BorderBrush="{StaticResource AccentTealBrush}"
+                            Style="{StaticResource FlatActionButtonStyle}"/>
+                </StackPanel>
+            </DockPanel>
+        </Grid>
+    </Border>
+</UserControl>

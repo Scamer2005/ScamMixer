@@ -1,0 +1,118 @@
+; ScamMixerVAD.inf - MIT Licensed Windows Virtual Audio Device (WDM / WaveRT)
+; Defines isolated virtual endpoints for ScamMixer Input and ScamMixer Out.
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = MEDIA
+ClassGuid   = {4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+DriverVer   = 11/30/2026,1.0.0.0
+CatalogFile = ScamMixerVAD.cat
+PnpLockdown = 1
+
+[Manufacturer]
+%MfgName% = ScamMixerDeviceSection, NTamd64
+
+[ScamMixerDeviceSection.NTamd64]
+%ScamMixerVAD.DeviceDesc% = ScamMixerVAD_Install, Root\ScamMixerVAD
+
+[DestinationDirs]
+ScamMixerVAD.CopyList = 13 ; DriverStore
+
+[SourceDisksNames]
+1 = %DiskDescription%,,,
+
+[SourceDisksFiles]
+ScamMixerVAD.sys = 1
+
+[ScamMixerVAD.CopyList]
+ScamMixerVAD.sys
+
+[ScamMixerVAD_Install.NTamd64]
+Include   = ks.inf, wdmaudio.inf
+Needs     = KS.Registration, WDMAUDIO.Registration
+CopyFiles = ScamMixerVAD.CopyList
+AddReg    = ScamMixerVAD.AddReg
+
+[ScamMixerVAD_Install.NTamd64.Services]
+AddService = ScamMixerVAD, 0x00000002, ScamMixerVAD_Service_Inst
+
+[ScamMixerVAD_Service_Inst]
+DisplayName   = %ScamMixerVAD.SvcDesc%
+ServiceType   = 1 ; SERVICE_KERNEL_DRIVER
+StartType     = 3 ; SERVICE_DEMAND_START
+ErrorControl  = 1 ; SERVICE_ERROR_NORMAL
+ServiceBinary = %13%\ScamMixerVAD.sys
+
+[ScamMixerVAD.AddReg]
+HKR,,AssociatedFilters,,"wdmaud,swmidi,redbook"
+HKR,,Driver,,ScamMixerVAD.sys
+HKR,Drivers,SubClasses,,"wave,mixer"
+HKR,Drivers\wave\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\wave\wdmaud.drv,Description,,%ScamMixerVAD.DeviceDesc%
+HKR,Drivers\mixer\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\mixer\wdmaud.drv,Description,,%ScamMixerVAD.DeviceDesc%
+
+[ScamMixerVAD_Install.NTamd64.Interfaces]
+; Pair 1: ScamMixer Input (Virtual Playback Endpoint)
+AddInterface = %KSCATEGORY_AUDIO%,    %KSNAME_WaveInPin%,   ScamMixerInput.Iface
+AddInterface = %KSCATEGORY_RENDER%,   %KSNAME_WaveInPin%,   ScamMixerInput.Iface
+AddInterface = %KSCATEGORY_TOPOLOGY%, %KSNAME_TopoInPin%,   ScamMixerTopoIn.Iface
+
+; Pair 2: ScamMixer Out (Isolated Virtual Recording Endpoint + Internal Render Sink)
+AddInterface = %KSCATEGORY_AUDIO%,    %KSNAME_WaveOutPin%,  ScamMixerOut.Iface
+AddInterface = %KSCATEGORY_CAPTURE%,  %KSNAME_WaveOutPin%,  ScamMixerOut.Iface
+AddInterface = %KSCATEGORY_RENDER%,   %KSNAME_WaveOutSink%, ScamMixerOutSink.Iface
+AddInterface = %KSCATEGORY_TOPOLOGY%, %KSNAME_TopoOutPin%,  ScamMixerTopoOut.Iface
+
+[ScamMixerInput.Iface]
+AddReg = ScamMixerInput.Iface.AddReg
+[ScamMixerInput.Iface.AddReg]
+HKR,,FriendlyName,,%ScamMixerInput.FriendlyName%
+HKR,,CLSID,,%Proxy.CLSID%
+
+[ScamMixerTopoIn.Iface]
+AddReg = ScamMixerTopoIn.Iface.AddReg
+[ScamMixerTopoIn.Iface.AddReg]
+HKR,,FriendlyName,,%ScamMixerInput.TopoName%
+
+[ScamMixerOut.Iface]
+AddReg = ScamMixerOut.Iface.AddReg
+[ScamMixerOut.Iface.AddReg]
+HKR,,FriendlyName,,%ScamMixerOut.FriendlyName%
+HKR,,CLSID,,%Proxy.CLSID%
+
+[ScamMixerOutSink.Iface]
+AddReg = ScamMixerOutSink.Iface.AddReg
+[ScamMixerOutSink.Iface.AddReg]
+HKR,,FriendlyName,,%ScamMixerOutSink.FriendlyName%
+HKR,,CLSID,,%Proxy.CLSID%
+
+[ScamMixerTopoOut.Iface]
+AddReg = ScamMixerTopoOut.Iface.AddReg
+[ScamMixerTopoOut.Iface.AddReg]
+HKR,,FriendlyName,,%ScamMixerOut.TopoName%
+
+[Strings]
+ProviderName                   = "ScamMixer Project"
+MfgName                        = "ScamMixer Open Audio"
+DiskDescription                = "ScamMixer Virtual Audio Driver Installation Disk"
+ScamMixerVAD.DeviceDesc        = "ScamMixer Virtual Audio Device"
+ScamMixerVAD.SvcDesc           = "ScamMixer Virtual Audio WDM Service"
+ScamMixerInput.FriendlyName    = "ScamMixer Input"
+ScamMixerInput.TopoName        = "ScamMixer Input Topology"
+ScamMixerOut.FriendlyName      = "ScamMixer Out"
+ScamMixerOutSink.FriendlyName  = "ScamMixer Out Sink"
+ScamMixerOut.TopoName          = "ScamMixer Out Topology"
+
+KSCATEGORY_AUDIO    = "{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+KSCATEGORY_RENDER   = "{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_CAPTURE  = "{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_TOPOLOGY = "{DDA54A40-1E4C-11D1-A050-405705C10000}"
+Proxy.CLSID         = "{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
+
+KSNAME_WaveInPin   = "WaveScamInput"
+KSNAME_TopoInPin   = "TopoScamInput"
+KSNAME_WaveOutPin  = "WaveScamOut"
+KSNAME_WaveOutSink = "WaveScamOutSink"
+KSNAME_TopoOutPin  = "TopoScamOut"

@@ -1,0 +1,3 @@
+add_executable(scammixer_tests EngineTests.cpp)
+target_link_libraries(scammixer_tests PRIVATE scammixer_core)
+add_test(NAME ScamMixerCoreTests COMMAND scammixer_tests)

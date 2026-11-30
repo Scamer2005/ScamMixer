@@ -1,0 +1,42 @@
+# ScamMixer — Build-, Treiber- & Testanleitung (Phase 6 & 7)
+
+## 1. Automatischer Build via GitHub Actions (Empfohlen)
+
+Der Workflow `.github/workflows/build-windows.yml` kompiliert auf `windows-latest`:
+1. Die C++20 Audio-Engine (`ScamMixer.Engine.dll`) via CMake + MSVC x64
+2. Die automatisierte C++20 Testsuite (`scammixer_tests.exe`)
+3. Die native .NET 8 WPF-Oberfläche (`ScamMixer.exe`) als Self-Contained `win-x64` Paket
+4. Lädt das SignPath-signierte MIT-Treiberpaket von `VirtualDrivers/Virtual-Audio-Driver` herunter
+5. Erstellt den fertigen Windows-Installer `dist-installer/ScamMixer-Setup-1.0.0-win-x64.exe` mit Inno Setup 6
+
+Lade das Artefakt **ScamMixer-Setup-win-x64** aus dem GitHub-Actions-Run herunter und führe die `.exe` auf deinem Windows-10/11-PC aus.
+
+## 2. Lokaler Windows-Build (Manuell)
+
+Voraussetzungen auf Windows 10/11 x64:
+- Visual Studio 2022 (Desktop development with C++ + CMake)
+- .NET 8 SDK
+- Inno Setup 6
+
+```powershell
+cmake -B build-engine -G "Visual Studio 17 2022" -A x64
+cmake --build build-engine --config Release --parallel
+ctest --test-dir build-engine -C Release --output-on-failure
+
+dotnet publish gui/ScamMixer.App/ScamMixer.App.csproj -c Release -r win-x64 --self-contained true -o dist-package/app
+Copy-Item build-engine/bin/Release/ScamMixer.Engine.dll dist-package/app/ -Force
+./driver/scripts/Fetch-SignedOpenSourceDriver.ps1 -OutputDir dist-package/driver
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer/ScamMixer.iss
+```
+
+## 3. Phase-7-Abnahmetests auf echter Windows-Hardware
+
+| Testfall | Prüfschritte | Erwartetes Ergebnis |
+|---|---|---|
+| **4 Eingänge simultan** | HW In 1–3 (Mikrofone/Line-In) + Spotify auf `ScamMixer Input` aktivieren | Alle 4 Peak-Meter bewegen sich unabhängig, sauberer Summen-Mix ohne Clipping |
+| **2 Ausgänge unabhängig** | Kopfhörer auf Hardware Out, OBS/Discord auf `ScamMixer Out`; HW Out deaktivieren | `ScamMixer Out` liefert weiterhin ununterbrochenen Mix |
+| **Solo & Mute** | `S` auf Kanal 4 aktivieren, `M` auf Kanal 1 | Nur Kanal 4 bleibt hörbar; beim Deaktivieren von `S` kehren alle ungemuteten Kanäle weich (5-ms-Rampe) zurück |
+| **Hot-Plug im Betrieb** | USB-Mikrofon oder Kopfhörer abziehen und nach 5 s wieder einstecken | Status springt auf `Getrennt`, kein Audio-Crash/Knacken, automatische Reaktivierung nach Wiederanschluss |
+| **Sample Rates & Buffer** | Wechsel zwischen 44.1 / 48 / 96 kHz sowie `Ultra Low` bis `Stable` | Tatsächliche Buffergröße (Samples) und gemessene Latenz (ms) aktualisieren sich korrekt |
+| **Langzeit- & CPU-Test** | 60+ Minuten Dauerbetrieb mit allen 4 Eingängen | `XRuns: 0`, konstante geringe CPU-Last (< 2 %), kein Auseinanderdriften der Clocks |
+| **Install & Uninstall** | `ScamMixer-Setup.exe` installieren, danach deinstallieren | UAC-Abfrage erscheint, Startmenü-Eintrag + Treiber werden installiert; Deinstallation entfernt Treiber und fragt vor Löschen von `%APPDATA%\ScamMixer` |

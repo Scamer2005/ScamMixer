@@ -1,0 +1,70 @@
+name: Build ScamMixer Windows Installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Setup MSVC x64 Environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure & Build C++20 Audio Engine + Core Tests
+        run: |
+          cmake -B build-engine -G "Visual Studio 17 2022" -A x64 -DSCAMMIXER_BUILD_TESTS=ON
+          cmake --build build-engine --config Release --parallel
+
+      - name: Run C++20 Core Unit & Stress Tests
+        run: |
+          ctest --test-dir build-engine -C Release --output-on-failure
+
+      - name: Publish Native .NET 8 WPF Application (Self-Contained x64)
+        run: |
+          dotnet publish gui/ScamMixer.App/ScamMixer.App.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=false `
+            -o dist-package/app
+
+      - name: Stage ScamMixer.Engine.dll alongside GUI
+        run: |
+          Copy-Item "build-engine/bin/Release/ScamMixer.Engine.dll" "dist-package/app/" -Force
+
+      - name: Fetch SignPath-Signed MIT Virtual Audio Driver
+        shell: pwsh
+        run: |
+          ./driver/scripts/Fetch-SignedOpenSourceDriver.ps1 -OutputDir "dist-package/driver"
+
+      - name: Build ScamMixer-Setup.exe with Inno Setup 6
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc "installer/ScamMixer.iss"
+
+      - name: Upload ScamMixer-Setup.exe Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScamMixer-Setup-win-x64
+          path: dist-installer/*.exe
+          retention-days: 30

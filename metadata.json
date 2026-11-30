@@ -1,0 +1,6 @@
+{
+  "name": "ScamMixer",
+  "description": "Native low-latency Windows real-time audio mixer with 3 hardware inputs, virtual ScamMixer Input, hardware output, and virtual ScamMixer Out.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
