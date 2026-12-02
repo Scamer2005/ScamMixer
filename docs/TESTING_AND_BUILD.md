@@ -19,12 +19,12 @@ Voraussetzungen auf Windows 10/11 x64:
 - Inno Setup 6
 
 ```powershell
-cmake -B build-engine -G "Visual Studio 17 2022" -A x64
+cmake -B build-engine -A x64 -DSCAMMIXER_BUILD_TESTS=ON
 cmake --build build-engine --config Release --parallel
 ctest --test-dir build-engine -C Release --output-on-failure
 
 dotnet publish gui/ScamMixer.App/ScamMixer.App.csproj -c Release -r win-x64 --self-contained true -o dist-package/app
-Copy-Item build-engine/bin/Release/ScamMixer.Engine.dll dist-package/app/ -Force
+Copy-Item (Get-ChildItem build-engine -Filter "ScamMixer.Engine.dll" -Recurse | Select-Object -First 1).FullName dist-package/app/ -Force
 ./driver/scripts/Fetch-SignedOpenSourceDriver.ps1 -OutputDir dist-package/driver
 & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer/ScamMixer.iss
 ```
