@@ -1,4 +1,5 @@
 #include "scammixer/TelemetryShm.h"
+#include "scammixer/Types.h"
 
 #include <windows.h>
 

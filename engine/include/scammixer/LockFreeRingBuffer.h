@@ -11,6 +11,10 @@ namespace scammixer {
 
 // Wait-free / Lock-free Single-Producer Single-Consumer (SPSC) stereo float ringbuffer.
 // All memory is pre-allocated during initialization; Push/Pop never allocate, lock, or throw.
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
 class LockFreeRingBuffer {
 public:
     LockFreeRingBuffer() = default;
@@ -138,5 +142,8 @@ private:
     uint32_t channels_{2};
     std::vector<float> buffer_;
 };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 } // namespace scammixer
