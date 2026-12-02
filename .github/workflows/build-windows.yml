@@ -1,4 +1,4 @@
-name: Build ScamMixer Windows Installer
+name: Build ScamMixer Windows MSI Installer
 
 on:
   workflow_dispatch:
@@ -77,19 +77,14 @@ jobs:
         run: |
           ./driver/scripts/Fetch-SignedOpenSourceDriver.ps1 -OutputDir "dist-package/driver"
 
-      - name: Build ScamMixer-Setup.exe with Inno Setup 6
+      - name: Build ScamMixer MSI Installer with WiX v5
         shell: pwsh
         run: |
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) {
-            choco install innosetup -y --no-progress
-            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          }
-          & $iscc "installer/ScamMixer.iss"
+          dotnet build "installer/ScamMixer.Installer.wixproj" -c Release -o "dist-installer"
 
-      - name: Upload ScamMixer-Setup.exe Artifact
+      - name: Upload ScamMixer MSI Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ScamMixer-Setup-win-x64
-          path: dist-installer/*.exe
+          name: ScamMixer-Setup-win-x64-msi
+          path: dist-installer/*.msi
           retention-days: 30

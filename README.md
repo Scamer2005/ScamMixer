@@ -19,8 +19,8 @@ Nativer, latenzoptimierter Windows-Desktop-Audio-Mixer in C++20 (WASAPI Shared/E
 - **Systemintegration & Installer:**
   - Persistente Einstellungen unter `%APPDATA%\ScamMixer\config.json`
   - Hot-Plug-Erkennung und automatische Wiederherstellung über `IMMNotificationClient`
-  - Windows-Autostart, Minimieren in den System-Tray, Inno Setup 6 EXE-Installer
+  - Windows-Autostart, Minimieren in den System-Tray, WiX-v5-MSI-Installer
 
 ## Build & Installation
 
-Siehe [docs/TESTING_AND_BUILD.md](docs/TESTING_AND_BUILD.md) für den lokalen Windows-Build, die GitHub-Actions-Pipeline zur automatischen Erstellung von `ScamMixer-Setup.exe` sowie die vollständige Phase-7-Testmatrix.
+Siehe [docs/TESTING_AND_BUILD.md](docs/TESTING_AND_BUILD.md) für den lokalen Windows-Build, die GitHub-Actions-Pipeline zur automatischen Erstellung von `ScamMixer-Setup-1.0.0-win-x64.msi` sowie die vollständige Phase-7-Testmatrix.

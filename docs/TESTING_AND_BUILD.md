@@ -7,16 +7,15 @@ Der Workflow `.github/workflows/build-windows.yml` kompiliert auf `windows-lates
 2. Die automatisierte C++20 Testsuite (`scammixer_tests.exe`)
 3. Die native .NET 8 WPF-Oberfläche (`ScamMixer.exe`) als Self-Contained `win-x64` Paket
 4. Lädt das SignPath-signierte MIT-Treiberpaket von `VirtualDrivers/Virtual-Audio-Driver` herunter
-5. Erstellt den fertigen Windows-Installer `dist-installer/ScamMixer-Setup-1.0.0-win-x64.exe` mit Inno Setup 6
+5. Erstellt den fertigen Windows-Installer `dist-installer/ScamMixer-Setup-1.0.0-win-x64.msi` mit WiX Toolset v5
 
-Lade das Artefakt **ScamMixer-Setup-win-x64** aus dem GitHub-Actions-Run herunter und führe die `.exe` auf deinem Windows-10/11-PC aus.
+Lade das Artefakt **ScamMixer-Setup-win-x64-msi** aus dem GitHub-Actions-Run herunter und führe die `.msi` auf deinem Windows-10/11-PC aus.
 
 ## 2. Lokaler Windows-Build (Manuell)
 
 Voraussetzungen auf Windows 10/11 x64:
-- Visual Studio 2022 (Desktop development with C++ + CMake)
-- .NET 8 SDK
-- Inno Setup 6
+- Visual Studio 2022/2026 (Desktop development with C++ + CMake)
+- .NET 8 SDK (lädt `WixToolset.Sdk` + `WixToolset.UI.wixext` automatisch per NuGet)
 
 ```powershell
 cmake -B build-engine -A x64 -DSCAMMIXER_BUILD_TESTS=ON
@@ -26,7 +25,7 @@ ctest --test-dir build-engine -C Release --output-on-failure
 dotnet publish gui/ScamMixer.App/ScamMixer.App.csproj -c Release -r win-x64 --self-contained true -o dist-package/app
 Copy-Item (Get-ChildItem build-engine -Filter "ScamMixer.Engine.dll" -Recurse | Select-Object -First 1).FullName dist-package/app/ -Force
 ./driver/scripts/Fetch-SignedOpenSourceDriver.ps1 -OutputDir dist-package/driver
-& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer/ScamMixer.iss
+dotnet build installer/ScamMixer.Installer.wixproj -c Release -o dist-installer
 ```
 
 ## 3. Phase-7-Abnahmetests auf echter Windows-Hardware
@@ -39,4 +38,4 @@ Copy-Item (Get-ChildItem build-engine -Filter "ScamMixer.Engine.dll" -Recurse | 
 | **Hot-Plug im Betrieb** | USB-Mikrofon oder Kopfhörer abziehen und nach 5 s wieder einstecken | Status springt auf `Getrennt`, kein Audio-Crash/Knacken, automatische Reaktivierung nach Wiederanschluss |
 | **Sample Rates & Buffer** | Wechsel zwischen 44.1 / 48 / 96 kHz sowie `Ultra Low` bis `Stable` | Tatsächliche Buffergröße (Samples) und gemessene Latenz (ms) aktualisieren sich korrekt |
 | **Langzeit- & CPU-Test** | 60+ Minuten Dauerbetrieb mit allen 4 Eingängen | `XRuns: 0`, konstante geringe CPU-Last (< 2 %), kein Auseinanderdriften der Clocks |
-| **Install & Uninstall** | `ScamMixer-Setup.exe` installieren, danach deinstallieren | UAC-Abfrage erscheint, Startmenü-Eintrag + Treiber werden installiert; Deinstallation entfernt Treiber und fragt vor Löschen von `%APPDATA%\ScamMixer` |
+| **Install & Uninstall** | `ScamMixer-Setup-1.0.0-win-x64.msi` installieren, danach über Windows Apps deinstallieren | UAC-Abfrage erscheint, Startmenü-Eintrag + Treiber werden installiert; Deinstallation entfernt Treiber und behält `%APPDATA%\ScamMixer\config.json` |

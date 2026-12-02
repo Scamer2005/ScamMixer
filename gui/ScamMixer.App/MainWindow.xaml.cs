@@ -13,8 +13,8 @@ public partial class MainWindow : Window
 
     public MainWindow(bool startMinimizedArg)
     {
-        InitializeComponent();
         _viewModel = new MixerViewModel();
+        InitializeComponent();
         DataContext = _viewModel;
 
         _trayService = new TrayService(this, ExitApplication);
@@ -28,6 +28,16 @@ public partial class MainWindow : Window
                 Loaded += (_, _) => _trayService.HideToTray();
             }
         }
+    }
+
+    protected override void OnKeyDown(System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == System.Windows.Input.Key.Escape && _viewModel.IsSettingsOpen)
+        {
+            _viewModel.IsSettingsOpen = false;
+            e.Handled = true;
+        }
+        base.OnKeyDown(e);
     }
 
     protected override void OnStateChanged(EventArgs e)

@@ -4,100 +4,114 @@
         xmlns:controls="clr-namespace:ScamMixer.App.Controls"
         xmlns:views="clr-namespace:ScamMixer.App.Views"
         Title="ScamMixer"
-        Width="1180" Height="690"
-        MinWidth="980" MinHeight="580"
+        Width="1160" Height="640"
+        MinWidth="980" MinHeight="560"
         WindowStartupLocation="CenterScreen"
-        Background="{StaticResource BgPrimaryBrush}"
-        Foreground="{StaticResource TextPrimaryBrush}">
+        Background="{DynamicResource BgPrimaryBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}">
+    <Window.InputBindings>
+        <KeyBinding Key="F12" Command="{Binding OpenSettingsCommand}"/>
+        <KeyBinding Key="OemComma" Modifiers="Control" Command="{Binding OpenSettingsCommand}"/>
+    </Window.InputBindings>
+
     <Grid>
-        <!-- Main Mixer Workspace -->
-        <Grid Margin="16">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="*"/>
-            </Grid.RowDefinitions>
-
-            <!-- Top Header Bar: Branding, Latency & Engine Controls -->
-            <Border Grid.Row="0"
-                    Background="{StaticResource BgSurfaceBrush}"
-                    BorderBrush="{StaticResource BorderSubtleBrush}"
-                    BorderThickness="1" CornerRadius="10"
-                    Padding="16,11" Margin="0,0,0,14">
-                <DockPanel>
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Background="{StaticResource BgElevatedBrush}"
-                                BorderBrush="{StaticResource BorderSubtleBrush}"
-                                BorderThickness="1" CornerRadius="6" Padding="10,5" Margin="0,0,10,0">
-                            <TextBlock Text="{Binding LatencySummary}"
-                                       Foreground="{StaticResource AccentTealBrush}"
-                                       FontFamily="Consolas" FontSize="11.5" FontWeight="SemiBold"/>
-                        </Border>
-                        <Button Content="↻ Geräte"
-                                Command="{Binding RestartEngineCommand}"
-                                Style="{StaticResource FlatActionButtonStyle}"
-                                Margin="0,0,8,0"
-                                ToolTip="Geräte aktualisieren &amp; Audio-Engine neu synchronisieren"/>
-                        <Button Content="⚙ Einstellungen"
-                                Command="{Binding OpenSettingsCommand}"
-                                Style="{StaticResource FlatActionButtonStyle}"/>
-                    </StackPanel>
-
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Width="10" Height="10" CornerRadius="5"
-                                Background="{StaticResource AccentTealBrush}"
-                                Margin="0,0,10,0"/>
-                        <TextBlock Text="SCAMMIXER"
-                                   FontSize="16" FontWeight="Bold"
-                                   Foreground="{StaticResource TextPrimaryBrush}"/>
-                        <TextBlock Text="  •  " Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
-                        <TextBlock Text="{Binding EngineStatusLabel}"
-                                   Foreground="{StaticResource TextSecondaryBrush}"
-                                   FontSize="12" VerticalAlignment="Center"/>
-                    </StackPanel>
-                </DockPanel>
-            </Border>
-
-            <!-- Center & Right: 4 Input Strips + 2 Master Output Strips -->
-            <Grid Grid.Row="1">
+        <!-- Full-Console Mixer Surface (No Top Bar) -->
+        <Border Background="{DynamicResource BgChassisBrush}"
+                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                BorderThickness="1"
+                CornerRadius="10"
+                Margin="10"
+                Padding="10">
+            <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="4*"/>
                     <ColumnDefinition Width="16"/>
-                    <ColumnDefinition Width="2.1*"/>
+                    <ColumnDefinition Width="2.15*"/>
                 </Grid.ColumnDefinitions>
 
-                <!-- 4 Input Channels -->
+                <!-- Left Console Section: 4 Input Channels -->
                 <Grid Grid.Column="0">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="28"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
 
-                    <controls:ChannelStrip Grid.Column="0" DataContext="{Binding Inputs[0]}"/>
-                    <controls:ChannelStrip Grid.Column="1" DataContext="{Binding Inputs[1]}"/>
-                    <controls:ChannelStrip Grid.Column="2" DataContext="{Binding Inputs[2]}"/>
-                    <controls:ChannelStrip Grid.Column="3" DataContext="{Binding Inputs[3]}"/>
+                    <DockPanel Grid.Row="0" Margin="4,0,4,6">
+                        <TextBlock Text="EINGÄNGE"
+                                   Foreground="{DynamicResource TextMutedBrush}"
+                                   FontSize="10.5"
+                                   FontWeight="Bold"
+                                   VerticalAlignment="Center"/>
+                        <TextBlock DockPanel.Dock="Right"
+                                   Text="A1 = Hardware   •   B1 = Virtuell"
+                                   Foreground="{DynamicResource TextMutedBrush}"
+                                   FontSize="10.5"
+                                   HorizontalAlignment="Right"
+                                   VerticalAlignment="Center"/>
+                    </DockPanel>
+
+                    <Grid Grid.Row="1">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <controls:ChannelStrip Grid.Column="0" DataContext="{Binding Inputs[0]}"/>
+                        <controls:ChannelStrip Grid.Column="1" DataContext="{Binding Inputs[1]}"/>
+                        <controls:ChannelStrip Grid.Column="2" DataContext="{Binding Inputs[2]}"/>
+                        <controls:ChannelStrip Grid.Column="3" DataContext="{Binding Inputs[3]}"/>
+                    </Grid>
                 </Grid>
 
-                <!-- Visual Divider -->
-                <Border Grid.Column="1" Width="1" Background="{StaticResource BorderSubtleBrush}"
-                        HorizontalAlignment="Center" Margin="0,12"/>
+                <!-- Console Bus Divider -->
+                <Border Grid.Column="1"
+                        Width="1"
+                        Background="{DynamicResource BorderSubtleBrush}"
+                        HorizontalAlignment="Center"
+                        Margin="0,6"/>
 
-                <!-- 2 Output Channels -->
+                <!-- Right Console Section: 2 Master Outputs + Compact Settings/Refresh Controls -->
                 <Grid Grid.Column="2">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="28"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
 
-                    <controls:OutputStrip Grid.Column="0" DataContext="{Binding Outputs[0]}"/>
-                    <controls:OutputStrip Grid.Column="1" DataContext="{Binding Outputs[1]}"/>
+                    <DockPanel Grid.Row="0" Margin="4,0,4,6">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Content="↻"
+                                    Command="{Binding RestartEngineCommand}"
+                                    Style="{StaticResource CompactUtilityButtonStyle}"
+                                    Margin="0,0,6,0"
+                                    ToolTip="Audiogeräte aktualisieren &amp; Engine neu synchronisieren"/>
+                            <Button Content="⚙ Einstellungen"
+                                    Command="{Binding OpenSettingsCommand}"
+                                    Style="{StaticResource CompactUtilityButtonStyle}"
+                                    ToolTip="Einstellungen öffnen (F12 / Strg+,)"/>
+                        </StackPanel>
+                        <TextBlock Text="MASTER AUSGÄNGE"
+                                   Foreground="{DynamicResource TextMutedBrush}"
+                                   FontSize="10.5"
+                                   FontWeight="Bold"
+                                   VerticalAlignment="Center"/>
+                    </DockPanel>
+
+                    <Grid Grid.Row="1">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <controls:OutputStrip Grid.Column="0" DataContext="{Binding Outputs[0]}"/>
+                        <controls:OutputStrip Grid.Column="1" DataContext="{Binding Outputs[1]}"/>
+                    </Grid>
                 </Grid>
             </Grid>
-        </Grid>
+        </Border>
 
-        <!-- Dedicated Settings View Overlay -->
+        <!-- Dedicated Settings Overlay -->
         <views:SettingsView Visibility="{Binding IsSettingsOpen, Converter={StaticResource BoolToVis}}"/>
     </Grid>
 </Window>

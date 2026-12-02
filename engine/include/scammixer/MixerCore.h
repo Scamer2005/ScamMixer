@@ -16,6 +16,7 @@ struct InputControlState {
     std::atomic<bool> muted{false};
     std::atomic<bool> solo{false};
     std::atomic<float> gainDb{0.0f};
+    std::array<std::atomic<bool>, kTotalOutputs> routeToOutput{};
 };
 
 struct OutputControlState {
@@ -54,6 +55,7 @@ public:
     void SetInputGainDb(uint32_t index, float gainDb) noexcept;
     void SetInputMute(uint32_t index, bool muted) noexcept;
     void SetInputSolo(uint32_t index, bool solo) noexcept;
+    void SetInputRouting(uint32_t index, uint32_t outputIndex, bool enabled) noexcept;
 
     void SetOutputEnabled(uint32_t index, bool enabled) noexcept;
     void SetOutputGainDb(uint32_t index, float gainDb) noexcept;
@@ -82,11 +84,12 @@ private:
     std::array<OutputControlState, kTotalOutputs> outputControls_;
 
     std::array<dsp::GainSmoother, kTotalInputs> inputSmoothers_;
+    std::array<std::array<dsp::GainSmoother, kTotalInputs>, kTotalOutputs> sendSmoothers_;
     std::array<dsp::GainSmoother, kTotalOutputs> outputSmoothers_;
 
     // Pre-allocated scratch buffers (never resized on audio thread)
     std::vector<float> channelScratch_;
-    std::vector<float> mixBus_;
+    std::array<std::vector<float>, kTotalOutputs> mixBuses_;
     std::vector<float> outScratch_;
 
     MixerTelemetryBlock telemetry_;

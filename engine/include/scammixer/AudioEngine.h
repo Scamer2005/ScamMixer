@@ -32,6 +32,7 @@ public:
     void SetInputGainDb(uint32_t index, float gainDb) noexcept;
     void SetInputMute(uint32_t index, bool muted) noexcept;
     void SetInputSolo(uint32_t index, bool solo) noexcept;
+    void SetInputRouting(uint32_t index, uint32_t outputIndex, bool enabled) noexcept;
 
     void SetOutputEnabled(uint32_t index, bool enabled) noexcept;
     void SetOutputGainDb(uint32_t index, float gainDb) noexcept;

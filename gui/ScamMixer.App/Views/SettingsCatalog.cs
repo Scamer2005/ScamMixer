@@ -6,6 +6,12 @@ public sealed record OptionItem<T>(string Label, T Value);
 
 public static class SettingsCatalog
 {
+    public static IReadOnlyList<OptionItem<AppDesignTheme>> DesignThemes { get; } =
+    [
+        new("CraftAttack.one", AppDesignTheme.CraftAttackOne),
+        new("Studio-Konsole", AppDesignTheme.StudioConsole)
+    ];
+
     public static IReadOnlyList<OptionItem<uint>> SampleRates { get; } =
     [
         new("44.1 kHz", 44100),

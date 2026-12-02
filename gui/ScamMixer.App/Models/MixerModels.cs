@@ -32,6 +32,12 @@ public enum EndpointDirection : uint
     Render = 1
 }
 
+public enum AppDesignTheme
+{
+    CraftAttackOne = 0,
+    StudioConsole = 1
+}
+
 public sealed class AudioDeviceOption
 {
     public string Id { get; set; } = string.Empty;
@@ -54,6 +60,8 @@ public sealed class ChannelSettings
     public bool Solo { get; set; }
     public AudioBackendMode BackendMode { get; set; } = AudioBackendMode.WasapiShared;
     public float GainDb { get; set; } = 0.0f;
+    public bool RouteToHw { get; set; } = true;
+    public bool RouteToVirtual { get; set; } = true;
 }
 
 public sealed class OutputSettings
@@ -74,6 +82,7 @@ public sealed class AppSettings
     public bool AutostartWithWindows { get; set; } = false;
     public bool MinimizeToTray { get; set; } = true;
     public bool StartMinimized { get; set; } = false;
+    public AppDesignTheme DesignTheme { get; set; } = AppDesignTheme.CraftAttackOne;
 
     public List<ChannelSettings> Inputs { get; set; } =
     [

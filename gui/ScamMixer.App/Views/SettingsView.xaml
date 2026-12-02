@@ -2,7 +2,7 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:views="clr-namespace:ScamMixer.App.Views">
-    <Border Background="{StaticResource BgPrimaryBrush}" Padding="24">
+    <Border Background="{DynamicResource BgPrimaryBrush}" Padding="24">
         <Grid MaxWidth="880">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
@@ -17,11 +17,11 @@
                         Command="{Binding CloseSettingsCommand}"
                         Style="{StaticResource FlatActionButtonStyle}"/>
                 <StackPanel>
-                    <TextBlock Text="ScamMixer Einstellungen"
-                               Foreground="{StaticResource TextPrimaryBrush}"
+                    <TextBlock Text="Einstellungen"
+                               Foreground="{DynamicResource TextPrimaryBrush}"
                                FontSize="20" FontWeight="Bold"/>
-                    <TextBlock Text="Audio-Routing, Echtzeit-Latenz, Treibermodi und Systemverhalten"
-                               Foreground="{StaticResource TextSecondaryBrush}"
+                    <TextBlock Text="Design, Audio-Engine, Gerätemodi und Systemverhalten"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
                                FontSize="12" Margin="0,3,0,0"/>
                 </StackPanel>
             </DockPanel>
@@ -29,13 +29,41 @@
             <!-- Settings Cards -->
             <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
                 <StackPanel>
+                    <!-- Design & Theme Selection -->
+                    <Border Background="{DynamicResource BgSurfaceBrush}"
+                            BorderBrush="{DynamicResource BorderSubtleBrush}"
+                            BorderThickness="1" CornerRadius="8" Padding="18" Margin="0,0,0,14">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="20"/>
+                                <ColumnDefinition Width="260"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                <TextBlock Text="DESIGN &amp; ERSCHEINUNGSBILD"
+                                           Foreground="{DynamicResource ActiveAccentBrush}"
+                                           FontSize="11.5" FontWeight="Bold" Margin="0,0,0,4"/>
+                                <TextBlock Text="Wähle das Farb- und Konsolendesign für den gesamten Mixer (wechselt sofort)."
+                                           Foreground="{DynamicResource TextSecondaryBrush}"
+                                           FontSize="12"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                <TextBlock Text="Design" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11.5" Margin="0,0,0,6"/>
+                                <ComboBox ItemsSource="{x:Static views:SettingsCatalog.DesignThemes}"
+                                          DisplayMemberPath="Label" SelectedValuePath="Value"
+                                          SelectedValue="{Binding SelectedDesignTheme, Mode=TwoWay}"
+                                          Style="{StaticResource DarkComboBoxStyle}"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
                     <!-- Audio Engine Performance -->
-                    <Border Background="{StaticResource BgSurfaceBrush}"
-                            BorderBrush="{StaticResource BorderSubtleBrush}"
-                            BorderThickness="1" CornerRadius="10" Padding="18" Margin="0,0,0,14">
+                    <Border Background="{DynamicResource BgSurfaceBrush}"
+                            BorderBrush="{DynamicResource BorderSubtleBrush}"
+                            BorderThickness="1" CornerRadius="8" Padding="18" Margin="0,0,0,14">
                         <StackPanel>
                             <TextBlock Text="AUDIO-ENGINE &amp; LATENZ"
-                                       Foreground="{StaticResource AccentTealBrush}"
+                                       Foreground="{DynamicResource ActiveAccentBrush}"
                                        FontSize="11.5" FontWeight="Bold" Margin="0,0,0,12"/>
 
                             <Grid>
@@ -48,7 +76,7 @@
                                 </Grid.ColumnDefinitions>
 
                                 <StackPanel Grid.Column="0">
-                                    <TextBlock Text="Master Sample Rate" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11.5" Margin="0,0,0,6"/>
+                                    <TextBlock Text="Master Sample Rate" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11.5" Margin="0,0,0,6"/>
                                     <ComboBox ItemsSource="{x:Static views:SettingsCatalog.SampleRates}"
                                               DisplayMemberPath="Label" SelectedValuePath="Value"
                                               SelectedValue="{Binding SelectedSampleRate, Mode=TwoWay}"
@@ -56,7 +84,7 @@
                                 </StackPanel>
 
                                 <StackPanel Grid.Column="2">
-                                    <TextBlock Text="Latenz-Preset" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11.5" Margin="0,0,0,6"/>
+                                    <TextBlock Text="Latenz-Preset" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11.5" Margin="0,0,0,6"/>
                                     <ComboBox ItemsSource="{x:Static views:SettingsCatalog.LatencyPresets}"
                                               DisplayMemberPath="Label" SelectedValuePath="Value"
                                               SelectedValue="{Binding SelectedLatencyPreset, Mode=TwoWay}"
@@ -64,7 +92,7 @@
                                 </StackPanel>
 
                                 <StackPanel Grid.Column="4">
-                                    <TextBlock Text="Manuelle Buffergröße" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11.5" Margin="0,0,0,6"/>
+                                    <TextBlock Text="Manuelle Buffergröße" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11.5" Margin="0,0,0,6"/>
                                     <ComboBox ItemsSource="{x:Static views:SettingsCatalog.BufferSizes}"
                                               DisplayMemberPath="Label" SelectedValuePath="Value"
                                               SelectedValue="{Binding CustomBufferFrames, Mode=TwoWay}"
@@ -75,9 +103,9 @@
                     </Border>
 
                     <!-- Hardware Assignments & Driver Modes -->
-                    <Border Background="{StaticResource BgSurfaceBrush}"
-                            BorderBrush="{StaticResource BorderSubtleBrush}"
-                            BorderThickness="1" CornerRadius="10" Padding="18" Margin="0,0,0,14">
+                    <Border Background="{DynamicResource BgSurfaceBrush}"
+                            BorderBrush="{DynamicResource BorderSubtleBrush}"
+                            BorderThickness="1" CornerRadius="8" Padding="18" Margin="0,0,0,14">
                         <StackPanel>
                             <DockPanel Margin="0,0,0,12">
                                 <Button DockPanel.Dock="Right"
@@ -85,7 +113,7 @@
                                         Command="{Binding RefreshDevicesCommand}"
                                         Style="{StaticResource FlatActionButtonStyle}"/>
                                 <TextBlock Text="GERÄTEZUWEISUNG &amp; TREIBERMODUS"
-                                           Foreground="{StaticResource AccentTealBrush}"
+                                           Foreground="{DynamicResource ActiveAccentBrush}"
                                            FontSize="11.5" FontWeight="Bold" VerticalAlignment="Center"/>
                             </DockPanel>
 
@@ -97,7 +125,7 @@
                                     <ColumnDefinition Width="12"/>
                                     <ColumnDefinition Width="180"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="Hardware Input 1" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                                <TextBlock Text="Hardware Input 1" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
                                 <ComboBox Grid.Column="1" ItemsSource="{Binding Inputs[0].AvailableDevices}"
                                           SelectedItem="{Binding Inputs[0].SelectedDevice, Mode=TwoWay}"
                                           DisplayMemberPath="Name" Style="{StaticResource DarkComboBoxStyle}"/>
@@ -115,7 +143,7 @@
                                     <ColumnDefinition Width="12"/>
                                     <ColumnDefinition Width="180"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="Hardware Input 2" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                                <TextBlock Text="Hardware Input 2" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
                                 <ComboBox Grid.Column="1" ItemsSource="{Binding Inputs[1].AvailableDevices}"
                                           SelectedItem="{Binding Inputs[1].SelectedDevice, Mode=TwoWay}"
                                           DisplayMemberPath="Name" Style="{StaticResource DarkComboBoxStyle}"/>
@@ -133,7 +161,7 @@
                                     <ColumnDefinition Width="12"/>
                                     <ColumnDefinition Width="180"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="Hardware Input 3" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                                <TextBlock Text="Hardware Input 3" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
                                 <ComboBox Grid.Column="1" ItemsSource="{Binding Inputs[2].AvailableDevices}"
                                           SelectedItem="{Binding Inputs[2].SelectedDevice, Mode=TwoWay}"
                                           DisplayMemberPath="Name" Style="{StaticResource DarkComboBoxStyle}"/>
@@ -151,7 +179,7 @@
                                     <ColumnDefinition Width="12"/>
                                     <ColumnDefinition Width="180"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="Hardware Output" Foreground="{StaticResource AccentTealBrush}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <TextBlock Text="Hardware Output (A1)" Foreground="{DynamicResource HwOutTextBrush}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 <ComboBox Grid.Column="1" ItemsSource="{Binding Outputs[0].AvailableDevices}"
                                           SelectedItem="{Binding Outputs[0].SelectedDevice, Mode=TwoWay}"
                                           DisplayMemberPath="Name" Style="{StaticResource DarkComboBoxStyle}"/>
@@ -164,26 +192,25 @@
                     </Border>
 
                     <!-- Behavior & Tray -->
-                    <Border Background="{StaticResource BgSurfaceBrush}"
-                            BorderBrush="{StaticResource BorderSubtleBrush}"
-                            BorderThickness="1" CornerRadius="10" Padding="18">
+                    <Border Background="{DynamicResource BgSurfaceBrush}"
+                            BorderBrush="{DynamicResource BorderSubtleBrush}"
+                            BorderThickness="1" CornerRadius="8" Padding="18">
                         <StackPanel>
                             <TextBlock Text="SYSTEMVERHALTEN &amp; PERSISTENZ"
-                                       Foreground="{StaticResource AccentTealBrush}"
+                                       Foreground="{DynamicResource ActiveAccentBrush}"
                                        FontSize="11.5" FontWeight="Bold" Margin="0,0,0,12"/>
 
                             <CheckBox Content="Audiogeräte bei Hot-Plug automatisch neu erkennen und wiederverbinden"
                                       IsChecked="{Binding AutoDetectDevices, Mode=TwoWay}"
-                                      Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,8"/>
+                                      Margin="0,0,0,10"/>
                             <CheckBox Content="ScamMixer automatisch mit Windows starten"
                                       IsChecked="{Binding AutostartWithWindows, Mode=TwoWay}"
-                                      Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,8"/>
+                                      Margin="0,0,0,10"/>
                             <CheckBox Content="Beim Schließen / Minimieren in den Windows System-Tray verschieben"
                                       IsChecked="{Binding MinimizeToTray, Mode=TwoWay}"
-                                      Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,8"/>
+                                      Margin="0,0,0,10"/>
                             <CheckBox Content="Minimiert im System-Tray starten"
-                                      IsChecked="{Binding StartMinimized, Mode=TwoWay}"
-                                      Foreground="{StaticResource TextPrimaryBrush}"/>
+                                      IsChecked="{Binding StartMinimized, Mode=TwoWay}"/>
                         </StackPanel>
                     </Border>
                 </StackPanel>
@@ -202,8 +229,7 @@
                             Margin="0,0,10,0"/>
                     <Button Content="Übernehmen &amp; Speichern"
                             Command="{Binding SaveSettingsCommand}"
-                            Background="#134E4A" BorderBrush="{StaticResource AccentTealBrush}"
-                            Style="{StaticResource FlatActionButtonStyle}"/>
+                            Style="{StaticResource PrimaryActionButtonStyle}"/>
                 </StackPanel>
             </DockPanel>
         </Grid>

@@ -53,6 +53,10 @@ SCAMMIXER_API void SCAMMIXER_CALL SmEngine_SetInputSolo(SmEngineHandle handle, u
     if (auto* eng = AsEngine(handle)) eng->SetInputSolo(index, solo != 0);
 }
 
+SCAMMIXER_API void SCAMMIXER_CALL SmEngine_SetInputRouting(SmEngineHandle handle, uint32_t index, uint32_t outputIndex, uint32_t enabled) {
+    if (auto* eng = AsEngine(handle)) eng->SetInputRouting(index, outputIndex, enabled != 0);
+}
+
 SCAMMIXER_API void SCAMMIXER_CALL SmEngine_SetOutputEnabled(SmEngineHandle handle, uint32_t index, uint32_t enabled) {
     if (auto* eng = AsEngine(handle)) eng->SetOutputEnabled(index, enabled != 0);
 }

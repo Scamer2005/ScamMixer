@@ -55,6 +55,8 @@ bool AudioEngine::Start(const SmEngineConfig& config) {
         mixer_.SetInputGainDb(i, config_.inputs[i].gainDb);
         mixer_.SetInputMute(i, config_.inputs[i].muted != 0);
         mixer_.SetInputSolo(i, config_.inputs[i].solo != 0);
+        mixer_.SetInputRouting(i, kHwOutputIndex, config_.inputs[i].routeToHw != 0);
+        mixer_.SetInputRouting(i, kVirtualOutputIndex, config_.inputs[i].routeToVirtual != 0);
     }
     for (uint32_t o = 0; o < kTotalOutputs; ++o) {
         mixer_.SetOutputEnabled(o, config_.outputs[o].enabled != 0);
@@ -211,6 +213,17 @@ void AudioEngine::SetInputSolo(uint32_t index, bool solo) noexcept {
     if (index < kTotalInputs) {
         config_.inputs[index].solo = solo ? 1 : 0;
         mixer_.SetInputSolo(index, solo);
+    }
+}
+
+void AudioEngine::SetInputRouting(uint32_t index, uint32_t outputIndex, bool enabled) noexcept {
+    if (index < kTotalInputs && outputIndex < kTotalOutputs) {
+        if (outputIndex == kHwOutputIndex) {
+            config_.inputs[index].routeToHw = enabled ? 1 : 0;
+        } else {
+            config_.inputs[index].routeToVirtual = enabled ? 1 : 0;
+        }
+        mixer_.SetInputRouting(index, outputIndex, enabled);
     }
 }
 

@@ -1,0 +1,119 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <Package Name="ScamMixer"
+           Manufacturer="ScamMixer Open Audio"
+           Version="1.0.0.0"
+           UpgradeCode="7E8B63F2-65A1-4D87-A44D-1B1B99E3D7A1"
+           Scope="perMachine"
+           Compressed="yes"
+           InstallerVersion="500">
+
+    <SummaryInformation Description="ScamMixer Low-Latency Audio Mixer Installer" />
+    <MajorUpgrade DowngradeErrorMessage="Eine neuere Version von [ProductName] ist bereits installiert." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- Standard WiX v5 InstallDir UI with MIT License -->
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <WixVariable Id="WixUILicenseRtf" Value="License.rtf" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT"
+              Value="Wichtiger Hinweis: Bitte starten Sie Ihren PC nach Abschluss der Installation neu, damit die virtuellen Audiotreiber (ScamMixer Input und ScamMixer Out) von Windows vollständig erkannt werden." />
+
+    <!-- Target Directories -->
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="ScamMixer">
+        <Directory Id="DriverFolder" Name="driver">
+          <Directory Id="DriverScriptsFolder" Name="scripts" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppMenuFolder" Name="ScamMixer" />
+    </StandardDirectory>
+
+    <!-- Features -->
+    <Feature Id="MainFeature"
+             Title="ScamMixer"
+             Description="Installiert die ScamMixer Desktop-Anwendung, Audio-Engine und den virtuellen Audiotreiber."
+             Level="1">
+      <ComponentGroupRef Id="AppFilesGroup" />
+      <ComponentGroupRef Id="DriverFilesGroup" />
+      <ComponentGroupRef Id="DriverScriptsGroup" />
+      <ComponentGroupRef Id="ShortcutsGroup" />
+    </Feature>
+
+    <!-- Deferred SYSTEM-privileged CustomActions for PnPUtil Virtual Audio Driver -->
+    <CustomAction Id="InstallDriverAction"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="[System64Folder]WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[DriverScriptsFolder]Install-Driver.ps1&quot; -DriverDir &quot;[DriverFolder].&quot;"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="check" />
+
+    <CustomAction Id="UninstallDriverAction"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="[System64Folder]WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[DriverScriptsFolder]Uninstall-Driver.ps1&quot;"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="InstallDriverAction" After="InstallFiles" Condition="NOT Installed" />
+      <Custom Action="UninstallDriverAction" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <ScheduleReboot After="InstallFinalize" Condition="NOT Installed" />
+    </InstallExecuteSequence>
+  </Package>
+
+  <!-- Harvested App + Engine Binaries -->
+  <Fragment>
+    <ComponentGroup Id="AppFilesGroup" Directory="INSTALLFOLDER">
+      <Files Include="..\dist-package\app\**" />
+    </ComponentGroup>
+  </Fragment>
+
+  <!-- Harvested Signed MIT Virtual Audio Driver -->
+  <Fragment>
+    <ComponentGroup Id="DriverFilesGroup" Directory="DriverFolder">
+      <Files Include="..\dist-package\driver\**" />
+    </ComponentGroup>
+  </Fragment>
+
+  <!-- Driver Install/Uninstall Scripts -->
+  <Fragment>
+    <ComponentGroup Id="DriverScriptsGroup" Directory="DriverScriptsFolder">
+      <Component Id="InstallDriverScriptComp" Guid="A93F2174-2D89-4B1D-8B4A-10C4B5E6F101">
+        <File Id="InstallDriverScriptFile" Source="..\driver\scripts\Install-Driver.ps1" KeyPath="yes" />
+      </Component>
+      <Component Id="UninstallDriverScriptComp" Guid="A93F2174-2D89-4B1D-8B4A-10C4B5E6F102">
+        <File Id="UninstallDriverScriptFile" Source="..\driver\scripts\Uninstall-Driver.ps1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+
+  <!-- Start Menu Shortcuts -->
+  <Fragment>
+    <ComponentGroup Id="ShortcutsGroup" Directory="AppMenuFolder">
+      <Component Id="StartMenuShortcutsComp" Guid="B47C88D1-5C12-4F90-9A11-22D3E4F56789">
+        <Shortcut Id="ScamMixerStartShortcut"
+                  Name="ScamMixer"
+                  Description="Low-Latency Audio Mixer"
+                  Target="[INSTALLFOLDER]ScamMixer.exe"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <Shortcut Id="ScamMixerUninstallShortcut"
+                  Name="ScamMixer deinstallieren"
+                  Description="Deinstalliert ScamMixer"
+                  Target="[System64Folder]msiexec.exe"
+                  Arguments="/x [ProductCode]" />
+        <RemoveFolder Id="RemoveAppMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKLM"
+                       Key="Software\ScamMixer\Installer"
+                       Name="StartMenuShortcut"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+
+</Wix>

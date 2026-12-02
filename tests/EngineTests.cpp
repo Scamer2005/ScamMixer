@@ -192,6 +192,45 @@ void TestLongRunStressStability() {
     std::cout << "[PASS] TestLongRunStressStability (100,000 blocks, 0 xruns)\n";
 }
 
+void TestPerOutputRoutingMatrix() {
+    MixerCore mixer;
+    mixer.Configure(48000, 256);
+
+    // Scenario: Ch0 (Mic) muted on HW Output (A1=false), active on ScamMixer Out (B1=true).
+    // Ch3 (ScamMixer Input / Music) active on BOTH outputs (A1=true, B1=true).
+    mixer.SetInputEnabled(0, true);
+    mixer.SetInputGainDb(0, 0.0f);
+    mixer.SetInputRouting(0, 0, false); // Not on HW Out
+    mixer.SetInputRouting(0, 1, true);  // On ScamMixer Out
+
+    mixer.SetInputEnabled(3, true);
+    mixer.SetInputGainDb(3, 0.0f);
+    mixer.SetInputRouting(3, 0, true);
+    mixer.SetInputRouting(3, 1, true);
+
+    mixer.SetOutputEnabled(0, true);
+    mixer.SetOutputEnabled(1, true);
+
+    std::vector<float> micBuf(256 * 2, 0.4f);
+    std::vector<float> musicBuf(256 * 2, 0.2f);
+    std::vector<float> hwOut(256 * 2);
+    std::vector<float> virtOut(256 * 2);
+
+    // Run 6 blocks so 5ms send smoothers settle cleanly
+    for (int iter = 0; iter < 6; ++iter) {
+        mixer.PushInputFrames(0, micBuf.data(), 256);
+        mixer.PushInputFrames(3, musicBuf.data(), 256);
+        mixer.ProcessBlock(256);
+        mixer.PopOutputFrames(0, hwOut.data(), 256);
+        mixer.PopOutputFrames(1, virtOut.data(), 256);
+    }
+
+    // HW Out should only contain music (0.2), Virtual Out should contain mic + music (~0.6)
+    SM_CHECK(std::abs(hwOut[200] - 0.2f) < 0.02f);
+    SM_CHECK(std::abs(virtOut[200] - 0.6f) < 0.02f);
+    std::cout << "[PASS] TestPerOutputRoutingMatrix (Mic->B1 only, VirtualIn->A1+B1)\n";
+}
+
 } // namespace
 
 int main() {
@@ -200,6 +239,7 @@ int main() {
     TestAdaptiveResampler441To48();
     TestFourInputsTwoIndependentOutputsAndSoloMute();
     TestLongRunStressStability();
+    TestPerOutputRoutingMatrix();
     std::cout << "All ScamMixer C++20 Core Tests PASSED.\n";
     return 0;
 }

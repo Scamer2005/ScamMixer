@@ -69,6 +69,8 @@ public static class EngineNative
         public uint Solo;
         public uint BackendMode;
         public float GainDb;
+        public uint RouteToHw;
+        public uint RouteToVirtual;
     }
 
     [StructLayout(LayoutKind.Sequential, Pack = 8, CharSet = CharSet.Unicode)]
@@ -121,6 +123,9 @@ public static class EngineNative
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
     public static extern void SmEngine_SetInputSolo(nint handle, uint index, uint solo);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
+    public static extern void SmEngine_SetInputRouting(nint handle, uint index, uint outputIndex, uint enabled);
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
     public static extern void SmEngine_SetOutputEnabled(nint handle, uint index, uint enabled);

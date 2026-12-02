@@ -33,6 +33,8 @@ public sealed class ChannelStripViewModel : ObservableObject
     private bool _isEnabled;
     private bool _isMuted;
     private bool _isSolo;
+    private bool _routeToHw = true;
+    private bool _routeToVirtual = true;
     private float _gainDb;
     private AudioDeviceOption? _selectedDevice;
     private AudioBackendMode _backendMode;
@@ -40,8 +42,6 @@ public sealed class ChannelStripViewModel : ObservableObject
     private float _peakRight;
     private bool _clipped;
     private DeviceConnectionState _connectionState;
-    private string _statusText = "Nicht zugewiesen";
-    private string _formatInfo = "—";
     private bool _suppressCallbacks;
 
     public ChannelStripViewModel(MixerViewModel parent, uint index, string title, bool isHardware)
@@ -53,24 +53,33 @@ public sealed class ChannelStripViewModel : ObservableObject
         ToggleEnabledCommand = new RelayCommand(() => IsEnabled = !IsEnabled);
         ToggleMuteCommand = new RelayCommand(() => IsMuted = !IsMuted);
         ToggleSoloCommand = new RelayCommand(() => IsSolo = !IsSolo);
+        ToggleRouteHwCommand = new RelayCommand(() => RouteToHw = !RouteToHw);
+        ToggleRouteVirtualCommand = new RelayCommand(() => RouteToVirtual = !RouteToVirtual);
     }
 
     public uint Index { get; }
     public string Title { get; }
     public bool IsHardware { get; }
+    public bool IsVirtual => !IsHardware;
     public ObservableCollection<AudioDeviceOption> AvailableDevices => _parent.CaptureDevices;
 
     public RelayCommand ToggleEnabledCommand { get; }
     public RelayCommand ToggleMuteCommand { get; }
     public RelayCommand ToggleSoloCommand { get; }
+    public RelayCommand ToggleRouteHwCommand { get; }
+    public RelayCommand ToggleRouteVirtualCommand { get; }
 
     public bool IsEnabled
     {
         get => _isEnabled;
         set
         {
-            if (SetProperty(ref _isEnabled, value) && !_suppressCallbacks)
-                _parent.OnChannelEnabledChanged(Index, value);
+            if (SetProperty(ref _isEnabled, value))
+            {
+                OnPropertyChanged(nameof(IsConnected));
+                if (!_suppressCallbacks)
+                    _parent.OnChannelEnabledChanged(Index, value);
+            }
         }
     }
 
@@ -91,6 +100,26 @@ public sealed class ChannelStripViewModel : ObservableObject
         {
             if (SetProperty(ref _isSolo, value) && !_suppressCallbacks)
                 _parent.OnChannelSoloChanged(Index, value);
+        }
+    }
+
+    public bool RouteToHw
+    {
+        get => _routeToHw;
+        set
+        {
+            if (SetProperty(ref _routeToHw, value) && !_suppressCallbacks)
+                _parent.OnChannelRoutingChanged(Index, 0, value);
+        }
+    }
+
+    public bool RouteToVirtual
+    {
+        get => _routeToVirtual;
+        set
+        {
+            if (SetProperty(ref _routeToVirtual, value) && !_suppressCallbacks)
+                _parent.OnChannelRoutingChanged(Index, 1, value);
         }
     }
 
@@ -134,9 +163,17 @@ public sealed class ChannelStripViewModel : ObservableObject
     public float PeakLeft { get => _peakLeft; private set => SetProperty(ref _peakLeft, value); }
     public float PeakRight { get => _peakRight; private set => SetProperty(ref _peakRight, value); }
     public bool Clipped { get => _clipped; private set => SetProperty(ref _clipped, value); }
-    public DeviceConnectionState ConnectionState { get => _connectionState; private set => SetProperty(ref _connectionState, value); }
-    public string StatusText { get => _statusText; private set => SetProperty(ref _statusText, value); }
-    public string FormatInfo { get => _formatInfo; private set => SetProperty(ref _formatInfo, value); }
+    public bool IsConnected => _isEnabled && _connectionState == DeviceConnectionState.Connected;
+
+    public DeviceConnectionState ConnectionState
+    {
+        get => _connectionState;
+        private set
+        {
+            if (SetProperty(ref _connectionState, value))
+                OnPropertyChanged(nameof(IsConnected));
+        }
+    }
 
     public void LoadFromSettings(ChannelSettings cfg, AudioDeviceOption? matchedDevice)
     {
@@ -144,6 +181,8 @@ public sealed class ChannelStripViewModel : ObservableObject
         _isEnabled = cfg.Enabled;
         _isMuted = cfg.Muted;
         _isSolo = cfg.Solo;
+        _routeToHw = cfg.RouteToHw;
+        _routeToVirtual = cfg.RouteToVirtual;
         _gainDb = cfg.GainDb;
         _backendMode = cfg.BackendMode;
         _selectedDevice = matchedDevice;
@@ -156,21 +195,7 @@ public sealed class ChannelStripViewModel : ObservableObject
         PeakLeft = PeakLeft * 0.45f + t.PeakLeft * 0.55f;
         PeakRight = PeakRight * 0.45f + t.PeakRight * 0.55f;
         Clipped = t.Clipped != 0;
-
-        var state = (DeviceConnectionState)t.ConnectionState;
-        ConnectionState = state;
-        StatusText = state switch
-        {
-            DeviceConnectionState.Connected => IsHardware ? "Verbunden" : "Virtuell Aktiv",
-            DeviceConnectionState.Disconnected => "Getrennt",
-            DeviceConnectionState.Reconnecting => "Verbinde...",
-            DeviceConnectionState.Error => "Treiberfehler",
-            _ => IsEnabled ? "Warte auf Gerät" : "Deaktiviert"
-        };
-
-        FormatInfo = (state == DeviceConnectionState.Connected && t.ActualSampleRate > 0)
-            ? $"{t.ActualSampleRate / 1000.0:0.#} kHz • {t.LatencyMs:0.0} ms"
-            : "—";
+        ConnectionState = (DeviceConnectionState)t.ConnectionState;
     }
 }
 
@@ -186,14 +211,13 @@ public sealed class OutputStripViewModel : ObservableObject
     private float _peakRight;
     private bool _clipped;
     private DeviceConnectionState _connectionState;
-    private string _statusText = "Bereit";
-    private string _deviceInfoText = "—";
     private bool _suppressCallbacks;
 
-    public OutputStripViewModel(MixerViewModel parent, uint index, string title, bool isHardware)
+    public OutputStripViewModel(MixerViewModel parent, uint index, string busBadge, string title, bool isHardware)
     {
         _parent = parent;
         Index = index;
+        BusBadge = busBadge;
         Title = title;
         IsHardware = isHardware;
         ToggleEnabledCommand = new RelayCommand(() => IsEnabled = !IsEnabled);
@@ -201,8 +225,11 @@ public sealed class OutputStripViewModel : ObservableObject
     }
 
     public uint Index { get; }
+    public string BusBadge { get; }
     public string Title { get; }
     public bool IsHardware { get; }
+    public bool IsVirtual => !IsHardware;
+    public string BusRoleHint => IsHardware ? "A1 • DIREKT-AUSGANG" : "B1 • VIRTUELLER BUS";
     public ObservableCollection<AudioDeviceOption> AvailableDevices => _parent.RenderDevices;
 
     public RelayCommand ToggleEnabledCommand { get; }
@@ -213,8 +240,12 @@ public sealed class OutputStripViewModel : ObservableObject
         get => _isEnabled;
         set
         {
-            if (SetProperty(ref _isEnabled, value) && !_suppressCallbacks)
-                _parent.OnOutputEnabledChanged(Index, value);
+            if (SetProperty(ref _isEnabled, value))
+            {
+                OnPropertyChanged(nameof(IsConnected));
+                if (!_suppressCallbacks)
+                    _parent.OnOutputEnabledChanged(Index, value);
+            }
         }
     }
 
@@ -268,9 +299,17 @@ public sealed class OutputStripViewModel : ObservableObject
     public float PeakLeft { get => _peakLeft; private set => SetProperty(ref _peakLeft, value); }
     public float PeakRight { get => _peakRight; private set => SetProperty(ref _peakRight, value); }
     public bool Clipped { get => _clipped; private set => SetProperty(ref _clipped, value); }
-    public DeviceConnectionState ConnectionState { get => _connectionState; private set => SetProperty(ref _connectionState, value); }
-    public string StatusText { get => _statusText; private set => SetProperty(ref _statusText, value); }
-    public string DeviceInfoText { get => _deviceInfoText; private set => SetProperty(ref _deviceInfoText, value); }
+    public bool IsConnected => _isEnabled && _connectionState == DeviceConnectionState.Connected;
+
+    public DeviceConnectionState ConnectionState
+    {
+        get => _connectionState;
+        private set
+        {
+            if (SetProperty(ref _connectionState, value))
+                OnPropertyChanged(nameof(IsConnected));
+        }
+    }
 
     public void LoadFromSettings(OutputSettings cfg, AudioDeviceOption? matchedDevice)
     {
@@ -289,31 +328,7 @@ public sealed class OutputStripViewModel : ObservableObject
         PeakLeft = PeakLeft * 0.45f + t.PeakLeft * 0.55f;
         PeakRight = PeakRight * 0.45f + t.PeakRight * 0.55f;
         Clipped = t.Clipped != 0;
-
-        var state = (DeviceConnectionState)t.ConnectionState;
-        ConnectionState = state;
-        StatusText = state switch
-        {
-            DeviceConnectionState.Connected => IsHardware ? "Ausgang Aktiv" : "ScamMixer Out Aktiv",
-            DeviceConnectionState.Disconnected => "Getrennt",
-            DeviceConnectionState.Error => "Fehler",
-            _ => IsEnabled ? "Kein Gerät" : "Ausgeschaltet"
-        };
-
-        if (state == DeviceConnectionState.Connected && t.ActualSampleRate > 0)
-        {
-            string modeLabel = ((AudioBackendMode)t.BackendMode) switch
-            {
-                AudioBackendMode.WasapiExclusive => "WASAPI Excl",
-                AudioBackendMode.Asio => "ASIO",
-                _ => "WASAPI Shared"
-            };
-            DeviceInfoText = $"{modeLabel} • {t.ActualSampleRate / 1000.0:0.#} kHz • {t.BufferFrames} smp ({t.LatencyMs:0.0} ms)";
-        }
-        else
-        {
-            DeviceInfoText = IsHardware ? "Wähle Ausgabegerät" : "Virtueller Treiber erforderlich";
-        }
+        ConnectionState = (DeviceConnectionState)t.ConnectionState;
     }
 }
 
@@ -327,17 +342,11 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
 
     private AppSettings _settings;
     private bool _isSettingsOpen;
-    private bool _engineRunning;
-    private uint _activeSampleRate = 48000;
-    private uint _activeBufferFrames = 192;
-    private double _cpuLoadPercent;
-    private ulong _xrunCount;
-    private string _latencySummary = "—";
-    private string _engineStatusLabel = "Initialisiere...";
 
     public MixerViewModel()
     {
         _settings = _settingsService.Load();
+        ThemeService.ApplyTheme(_settings.DesignTheme);
 
         Inputs =
         [
@@ -349,8 +358,8 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
 
         Outputs =
         [
-            new OutputStripViewModel(this, 0, "HARDWARE OUT", true),
-            new OutputStripViewModel(this, 1, "SCAMMIXER OUT", false)
+            new OutputStripViewModel(this, 0, "A1", "HARDWARE OUT", true),
+            new OutputStripViewModel(this, 1, "B1", "SCAMMIXER OUT", false)
         ];
 
         OpenSettingsCommand = new RelayCommand(() => IsSettingsOpen = true);
@@ -380,9 +389,21 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
     public RelayCommand RestartEngineCommand { get; }
 
     public bool IsSettingsOpen { get => _isSettingsOpen; set => SetProperty(ref _isSettingsOpen, value); }
-    public bool EngineRunning { get => _engineRunning; private set => SetProperty(ref _engineRunning, value); }
-    public string LatencySummary { get => _latencySummary; private set => SetProperty(ref _latencySummary, value); }
-    public string EngineStatusLabel { get => _engineStatusLabel; private set => SetProperty(ref _engineStatusLabel, value); }
+
+    public AppDesignTheme SelectedDesignTheme
+    {
+        get => _settings.DesignTheme;
+        set
+        {
+            if (_settings.DesignTheme != value)
+            {
+                _settings.DesignTheme = value;
+                ThemeService.ApplyTheme(value);
+                _settingsService.Save(_settings);
+                OnPropertyChanged();
+            }
+        }
+    }
 
     public uint SelectedSampleRate
     {
@@ -440,12 +461,11 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
         }
         catch (DllNotFoundException)
         {
-            EngineStatusLabel = "ScamMixer.Engine.dll fehlt";
-            LatencySummary = "Engine nicht geladen";
+            // Engine DLL absent in non-deployed debug environments
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            EngineStatusLabel = $"Engine-Fehler: {ex.Message}";
+            // Keep UI interactive even if backend init fails
         }
     }
 
@@ -479,7 +499,6 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
                 IsVirtualScamMixer = d.IsVirtualScamMixer != 0
             };
 
-            // Hide internal virtual sink/capture endpoints from hardware dropdowns
             if (opt.IsVirtualScamMixer) continue;
 
             if (opt.Direction == EndpointDirection.Capture)
@@ -540,7 +559,9 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
                 Muted = _settings.Inputs[i].Muted ? 1u : 0u,
                 Solo = _settings.Inputs[i].Solo ? 1u : 0u,
                 BackendMode = (uint)_settings.Inputs[i].BackendMode,
-                GainDb = _settings.Inputs[i].GainDb
+                GainDb = _settings.Inputs[i].GainDb,
+                RouteToHw = _settings.Inputs[i].RouteToHw ? 1u : 0u,
+                RouteToVirtual = _settings.Inputs[i].RouteToVirtual ? 1u : 0u
             };
         }
 
@@ -574,29 +595,6 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
 
         if (_telemetryReader.TryRead(_engineHandle, out var snap))
         {
-            EngineRunning = snap.EngineRunning != 0;
-            _activeSampleRate = snap.MasterSampleRate;
-            _activeBufferFrames = snap.ConfiguredBufferFrames;
-            _cpuLoadPercent = snap.CpuLoadPercent;
-            _xrunCount = snap.XrunCount;
-
-            double mixerFrameMs = _activeSampleRate > 0
-                ? (_activeBufferFrames * 1000.0 / _activeSampleRate)
-                : 0.0;
-            string presetName = ((LatencyPreset)snap.LatencyPreset) switch
-            {
-                LatencyPreset.UltraLow => "Ultra Low",
-                LatencyPreset.Low => "Low",
-                LatencyPreset.Balanced => "Balanced",
-                LatencyPreset.Stable => "Stable",
-                _ => "Custom"
-            };
-
-            LatencySummary = $"{presetName} • {_activeSampleRate / 1000.0:0.#} kHz • {_activeBufferFrames} smp ({mixerFrameMs:0.1} ms) • CPU {_cpuLoadPercent:0.1}%";
-            EngineStatusLabel = EngineRunning
-                ? (_xrunCount > 0 ? $"Aktiv (XRuns: {_xrunCount})" : "Echtzeit-Engine aktiv")
-                : "Gestoppt";
-
             for (int i = 0; i < 4; i++)
                 Inputs[i].UpdateTelemetry(in snap.Inputs[i]);
             for (int o = 0; o < 2; o++)
@@ -633,6 +631,18 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
         _settings.Inputs[(int)idx].Solo = solo;
         if (_engineHandle != nint.Zero)
             EngineNative.SmEngine_SetInputSolo(_engineHandle, idx, solo ? 1u : 0u);
+        _settingsService.Save(_settings);
+    }
+
+    internal void OnChannelRoutingChanged(uint idx, uint outputIdx, bool enabled)
+    {
+        if (outputIdx == 0)
+            _settings.Inputs[(int)idx].RouteToHw = enabled;
+        else
+            _settings.Inputs[(int)idx].RouteToVirtual = enabled;
+
+        if (_engineHandle != nint.Zero)
+            EngineNative.SmEngine_SetInputRouting(_engineHandle, idx, outputIdx, enabled ? 1u : 0u);
         _settingsService.Save(_settings);
     }
 
@@ -703,6 +713,7 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
     private void ResetToDefaults()
     {
         _settings = new AppSettings();
+        ThemeService.ApplyTheme(_settings.DesignTheme);
         AutostartService.SetEnabled(false, false);
         _settingsService.Save(_settings);
         SyncViewModelsFromSettings();

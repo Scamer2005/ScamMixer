@@ -72,6 +72,8 @@ typedef struct SmInputConfig {
     uint32_t solo;
     uint32_t backendMode;
     float gainDb;
+    uint32_t routeToHw;
+    uint32_t routeToVirtual;
 } SmInputConfig;
 
 typedef struct SmOutputConfig {
@@ -107,6 +109,7 @@ SCAMMIXER_API void SCAMMIXER_CALL SmEngine_SetInputEnabled(SmEngineHandle handle
 SCAMMIXER_API void SCAMMIXER_CALL SmEngine_SetInputGainDb(SmEngineHandle handle, uint32_t index, float gainDb);
 SCAMMIXER_API void SCAMMIXER_CALL SmEngine_SetInputMute(SmEngineHandle handle, uint32_t index, uint32_t muted);
 SCAMMIXER_API void SCAMMIXER_CALL SmEngine_SetInputSolo(SmEngineHandle handle, uint32_t index, uint32_t solo);
+SCAMMIXER_API void SCAMMIXER_CALL SmEngine_SetInputRouting(SmEngineHandle handle, uint32_t index, uint32_t outputIndex, uint32_t enabled);
 
 SCAMMIXER_API void SCAMMIXER_CALL SmEngine_SetOutputEnabled(SmEngineHandle handle, uint32_t index, uint32_t enabled);
 SCAMMIXER_API void SCAMMIXER_CALL SmEngine_SetOutputGainDb(SmEngineHandle handle, uint32_t index, float gainDb);

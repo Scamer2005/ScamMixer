@@ -6,6 +6,11 @@
 namespace scammixer {
 
 MixerCore::MixerCore() {
+    for (auto& c : inputControls_) {
+        for (uint32_t o = 0; o < kTotalOutputs; ++o) {
+            c.routeToOutput[o].store(true, std::memory_order_relaxed);
+        }
+    }
     Configure(48000, 256);
 }
 
@@ -24,7 +29,9 @@ void MixerCore::Configure(uint32_t sampleRate, uint32_t blockFrames) {
     }
 
     channelScratch_.assign(kMaxBlockFrames * kStereoChannels, 0.0f);
-    mixBus_.assign(kMaxBlockFrames * kStereoChannels, 0.0f);
+    for (auto& bus : mixBuses_) {
+        bus.assign(kMaxBlockFrames * kStereoChannels, 0.0f);
+    }
     outScratch_.assign(kMaxBlockFrames * kStereoChannels, 0.0f);
 
     for (uint32_t i = 0; i < kTotalInputs; ++i) {
@@ -32,10 +39,16 @@ void MixerCore::Configure(uint32_t sampleRate, uint32_t blockFrames) {
         const float lin = dsp::DbToLinear(inputControls_[i].gainDb.load(std::memory_order_relaxed));
         inputSmoothers_[i].Snap(lin);
     }
-    for (uint32_t i = 0; i < kTotalOutputs; ++i) {
-        outputSmoothers_[i].Configure(sampleRate_, 5.0f);
-        const float lin = dsp::DbToLinear(outputControls_[i].gainDb.load(std::memory_order_relaxed));
-        outputSmoothers_[i].Snap(lin);
+    for (uint32_t o = 0; o < kTotalOutputs; ++o) {
+        outputSmoothers_[o].Configure(sampleRate_, 5.0f);
+        const float lin = dsp::DbToLinear(outputControls_[o].gainDb.load(std::memory_order_relaxed));
+        outputSmoothers_[o].Snap(lin);
+
+        for (uint32_t i = 0; i < kTotalInputs; ++i) {
+            sendSmoothers_[o][i].Configure(sampleRate_, 5.0f);
+            const bool routed = inputControls_[i].routeToOutput[o].load(std::memory_order_relaxed);
+            sendSmoothers_[o][i].Snap(routed ? 1.0f : 0.0f);
+        }
     }
 
     telemetry_.xrunCount.store(0, std::memory_order_relaxed);
@@ -67,7 +80,6 @@ size_t MixerCore::PopOutputFrames(uint32_t outputIndex, float* outInterleavedSte
     }
     const size_t popped = outputRings_[outputIndex].Pop(outInterleavedStereo, frames);
     if (popped < frames) {
-        // Fill missing tail with silence rather than leaving uninitialized buffer noise
         std::memset(
             outInterleavedStereo + popped * kStereoChannels,
             0,
@@ -118,6 +130,12 @@ void MixerCore::SetInputSolo(uint32_t index, bool solo) noexcept {
     }
 }
 
+void MixerCore::SetInputRouting(uint32_t index, uint32_t outputIndex, bool enabled) noexcept {
+    if (index < kTotalInputs && outputIndex < kTotalOutputs) {
+        inputControls_[index].routeToOutput[outputIndex].store(enabled, std::memory_order_relaxed);
+    }
+}
+
 void MixerCore::SetOutputEnabled(uint32_t index, bool enabled) noexcept {
     if (index < kTotalOutputs) {
         outputControls_[index].enabled.store(enabled, std::memory_order_relaxed);
@@ -153,7 +171,9 @@ void MixerCore::ProcessBlock(size_t frames) noexcept {
         }
     }
 
-    std::memset(mixBus_.data(), 0, nSamples * sizeof(float));
+    for (auto& bus : mixBuses_) {
+        std::memset(bus.data(), 0, nSamples * sizeof(float));
+    }
 
     for (uint32_t i = 0; i < kTotalInputs; ++i) {
         const bool enabled = inputControls_[i].enabled.load(std::memory_order_relaxed);
@@ -164,6 +184,9 @@ void MixerCore::ProcessBlock(size_t frames) noexcept {
             inputRings_[i].Discard(inputRings_[i].AvailableReadFrames());
             telemetry_.inputMeters[i] = dsp::MeterStats{};
             inputSmoothers_[i].SetTarget(0.0f);
+            for (uint32_t o = 0; o < kTotalOutputs; ++o) {
+                sendSmoothers_[o][i].SetTarget(0.0f);
+            }
             continue;
         }
 
@@ -193,15 +216,29 @@ void MixerCore::ProcessBlock(size_t frames) noexcept {
             const size_t idx = f * 2;
             channelScratch_[idx] *= g;
             channelScratch_[idx + 1] *= g;
-            mixBus_[idx] += channelScratch_[idx];
-            mixBus_[idx + 1] += channelScratch_[idx + 1];
         }
 
-        // Pre-fader / post-channel gain meter reflects real channel contribution
+        // Pre-bus post-fader channel meter reflects channel's active signal
         telemetry_.inputMeters[i] = dsp::ComputeStereoMeter(channelScratch_.data(), nFrames);
+
+        // Route independently into Hardware Output bus (0) and Virtual ScamMixer Out bus (1)
+        for (uint32_t outIdx = 0; outIdx < kTotalOutputs; ++outIdx) {
+            const bool sendEnabled = inputControls_[i].routeToOutput[outIdx].load(std::memory_order_relaxed);
+            sendSmoothers_[outIdx][i].SetTarget(sendEnabled ? 1.0f : 0.0f);
+
+            float* bus = mixBuses_[outIdx].data();
+            for (size_t f = 0; f < nFrames; ++f) {
+                const float sendGain = sendSmoothers_[outIdx][i].Next();
+                if (sendGain > 0.0f) {
+                    const size_t idx = f * 2;
+                    bus[idx] += channelScratch_[idx] * sendGain;
+                    bus[idx + 1] += channelScratch_[idx + 1] * sendGain;
+                }
+            }
+        }
     }
 
-    // Route final mix independently to Hardware Output (0) and Virtual ScamMixer Out (1)
+    // Apply output master gain + soft limit per independent bus
     for (uint32_t outIdx = 0; outIdx < kTotalOutputs; ++outIdx) {
         const bool outEnabled = outputControls_[outIdx].enabled.load(std::memory_order_relaxed);
         const bool outMuted = outputControls_[outIdx].muted.load(std::memory_order_relaxed);
@@ -209,7 +246,6 @@ void MixerCore::ProcessBlock(size_t frames) noexcept {
         if (!outEnabled) {
             outputSmoothers_[outIdx].SetTarget(0.0f);
             telemetry_.outputMeters[outIdx] = dsp::MeterStats{};
-            // Keep ring cleared when disabled so re-enabling starts fresh with low latency
             outputRings_[outIdx].Reset();
             continue;
         }
@@ -219,16 +255,16 @@ void MixerCore::ProcessBlock(size_t frames) noexcept {
             : dsp::DbToLinear(outputControls_[outIdx].gainDb.load(std::memory_order_relaxed));
         outputSmoothers_[outIdx].SetTarget(outGain);
 
+        const float* bus = mixBuses_[outIdx].data();
         for (size_t f = 0; f < nFrames; ++f) {
             const float g = outputSmoothers_[outIdx].Next();
             const size_t idx = f * 2;
-            outScratch_[idx] = dsp::SoftLimit(mixBus_[idx] * g);
-            outScratch_[idx + 1] = dsp::SoftLimit(mixBus_[idx + 1] * g);
+            outScratch_[idx] = dsp::SoftLimit(bus[idx] * g);
+            outScratch_[idx + 1] = dsp::SoftLimit(bus[idx + 1] * g);
         }
 
         telemetry_.outputMeters[outIdx] = dsp::ComputeStereoMeter(outScratch_.data(), nFrames);
 
-        // If consumer hasn't drained fast enough, drop oldest frames rather than stalling mixer thread
         if (outputRings_[outIdx].AvailableWriteFrames() < nFrames) {
             outputRings_[outIdx].Discard(nFrames);
             telemetry_.xrunCount.fetch_add(1, std::memory_order_relaxed);
