@@ -35,6 +35,14 @@ void AdaptiveResampler::Reset() noexcept {
 }
 
 void AdaptiveResampler::UpdateDriftControl(double fillRatioError) noexcept {
+    // Small deadband at matching sample rates preserves bit-exact passthrough
+    // during normal 10ms USB / WASAPI burst jitter while still absorbing quartz drift.
+    if (srcRate_ == dstRate_ && std::abs(fillRatioError) < 0.08 && std::abs(driftFactor_ - 1.0) < 1.0e-4) {
+        driftIntegral_ *= 0.9;
+        driftFactor_ = 1.0;
+        return;
+    }
+
     // PI controller keeps ringbuffer near target fill without audible pitch wobble.
     // fillRatioError > 0 means buffer is fuller than target -> consume slightly faster (increase step).
     const double clampedError = std::clamp(fillRatioError, -0.5, 0.5);
@@ -49,6 +57,22 @@ bool AdaptiveResampler::IsBypass() const noexcept {
     return (srcRate_ == dstRate_) && (std::abs(driftFactor_ - 1.0) < 1.0e-6);
 }
 
+size_t AdaptiveResampler::RequiredInputFrames(size_t outputFrames) const noexcept {
+    if (outputFrames == 0) {
+        return 0;
+    }
+    if (IsBypass()) {
+        return outputFrames;
+    }
+    const double step = baseRatio_ * driftFactor_;
+    const ptrdiff_t lastIdx = static_cast<ptrdiff_t>(
+        std::floor(phase_ + static_cast<double>(outputFrames - 1) * step + 1.0e-9));
+    const size_t minFrames = (lastIdx >= 0) ? static_cast<size_t>(lastIdx + 1) : 1;
+    const double endPhase = phase_ + static_cast<double>(outputFrames) * step;
+    const size_t exactFrames = (endPhase > 1.0) ? static_cast<size_t>(std::floor(endPhase)) : 1;
+    return std::max(minFrames, exactFrames);
+}
+
 size_t AdaptiveResampler::ProcessStereo(
     const float* inStereo,
     size_t inFrames,
@@ -61,6 +85,25 @@ size_t AdaptiveResampler::ProcessStereo(
     if (IsBypass()) {
         const size_t copyFrames = std::min(inFrames, maxOutputFrames);
         std::memcpy(outStereo, inStereo, copyFrames * 2 * sizeof(float));
+        // Keep cubic history warm so transitioning out of bypass never clicks
+        if (copyFrames >= 4) {
+            const size_t base = copyFrames - 4;
+            for (size_t i = 0; i < 4; ++i) {
+                histL_[i] = inStereo[(base + i) * 2];
+                histR_[i] = inStereo[(base + i) * 2 + 1];
+            }
+        } else {
+            const size_t shift = 4 - copyFrames;
+            for (size_t i = 0; i < shift; ++i) {
+                histL_[i] = histL_[i + copyFrames];
+                histR_[i] = histR_[i + copyFrames];
+            }
+            for (size_t i = 0; i < copyFrames; ++i) {
+                histL_[shift + i] = inStereo[i * 2];
+                histR_[shift + i] = inStereo[i * 2 + 1];
+            }
+        }
+        phase_ = 0.0;
         return copyFrames;
     }
 
@@ -81,15 +124,15 @@ size_t AdaptiveResampler::ProcessStereo(
     size_t outCount = 0;
 
     while (phase_ < static_cast<double>(frames) && outCount < maxOutputFrames) {
-        const double clampedPhase = std::max(0.0, phase_);
-        const size_t idx = static_cast<size_t>(clampedPhase);
-        if (idx >= frames) {
+        const double clampedPhase = std::max(-1.0, phase_);
+        const ptrdiff_t idx = static_cast<ptrdiff_t>(std::floor(clampedPhase));
+        if (idx >= static_cast<ptrdiff_t>(frames)) {
             break;
         }
         const float frac = static_cast<float>(clampedPhase - static_cast<double>(idx));
 
-        // 2-frame lookbehind alignment ensures indices k-1..k+2 stay strictly within [1, 3 + frames]
-        const size_t k = 2 + idx;
+        // 2-frame lookbehind alignment keeps k-1..k+2 strictly within [0, 3 + frames]
+        const size_t k = static_cast<size_t>(2 + idx);
         const float l0 = workBuffer_[(k - 1) * 2];
         const float l1 = workBuffer_[k * 2];
         const float l2 = workBuffer_[(k + 1) * 2];

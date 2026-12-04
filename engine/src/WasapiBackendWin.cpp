@@ -331,7 +331,7 @@ bool WasapiEndpointStream::Open(const EndpointOpenParams& params, MixerCore* mix
     }
 
     // Pre-allocate all scratch buffers & resampler before real-time loop starts
-    const size_t maxScratchFrames = std::max<size_t>(bufferFrames_ * 2, kMaxBlockFrames);
+    const size_t maxScratchFrames = std::max<size_t>(bufferFrames_ * 4, kMaxBlockFrames);
     convertScratch_.assign(maxScratchFrames * std::max<uint32_t>(2, deviceChannels_), 0.0f);
     stereoScratch_.assign(maxScratchFrames * 2, 0.0f);
     resampledScratch_.assign(maxScratchFrames * 4, 0.0f);
@@ -553,41 +553,28 @@ void WasapiEndpointStream::WorkerLoop() {
                 break;
             }
             if (SUCCEEDED(hr) && pData) {
-                const double ratio = resampler_.CurrentRatio();
-                const size_t neededIn = std::clamp<size_t>(
-                    static_cast<size_t>(std::ceil(framesToWrite * ratio)),
-                    1,
-                    stereoScratch_.size() / 2);
-
                 const double targetFill = static_cast<double>(mixer_->TargetRingBufferFillFrames());
                 const double currFill = static_cast<double>(mixer_->OutputAvailableFrames(params_.channelSlot));
                 // If output ring is fuller than target, increase step slightly to consume faster
                 resampler_.UpdateDriftControl((currFill - targetFill) / std::max(targetFill, 1.0));
 
-                const size_t popped = mixer_->PopOutputFrames(
-                    params_.channelSlot, stereoScratch_.data(), neededIn);
+                const size_t neededIn = std::clamp<size_t>(
+                    resampler_.RequiredInputFrames(framesToWrite),
+                    1,
+                    stereoScratch_.size() / 2);
 
-                if (resampler_.IsBypass()) {
-                    const size_t copyCount = std::min<size_t>(popped, framesToWrite);
-                    dsp::ConvertFromStereoFloat(
-                        stereoScratch_.data(), convertScratch_.data(), deviceChannels_, copyCount);
-                    if (copyCount < framesToWrite) {
-                        std::memset(
-                            convertScratch_.data() + copyCount * deviceChannels_,
-                            0,
-                            (framesToWrite - copyCount) * deviceChannels_ * sizeof(float));
-                    }
-                } else {
-                    const size_t resampled = resampler_.ProcessStereo(
-                        stereoScratch_.data(), popped, resampledScratch_.data(), framesToWrite);
-                    dsp::ConvertFromStereoFloat(
-                        resampledScratch_.data(), convertScratch_.data(), deviceChannels_, resampled);
-                    if (resampled < framesToWrite) {
-                        std::memset(
-                            convertScratch_.data() + resampled * deviceChannels_,
-                            0,
-                            (framesToWrite - resampled) * deviceChannels_ * sizeof(float));
-                    }
+                // PopOutputFrames zero-fills any underrun tail up to neededIn, keeping timeline continuous.
+                mixer_->PopOutputFrames(params_.channelSlot, stereoScratch_.data(), neededIn);
+
+                const size_t produced = resampler_.ProcessStereo(
+                    stereoScratch_.data(), neededIn, resampledScratch_.data(), framesToWrite);
+                dsp::ConvertFromStereoFloat(
+                    resampledScratch_.data(), convertScratch_.data(), deviceChannels_, produced);
+                if (produced < framesToWrite) {
+                    std::memset(
+                        convertScratch_.data() + produced * deviceChannels_,
+                        0,
+                        (framesToWrite - produced) * deviceChannels_ * sizeof(float));
                 }
 
                 EncodeFloatToPcm(

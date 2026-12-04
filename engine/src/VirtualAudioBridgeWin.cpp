@@ -250,9 +250,44 @@ std::vector<int> ParseLocalAttachedPorts(const std::string& portOutput) {
     return ports;
 }
 
+HANDLE CreateHighResTimer() noexcept {
+    HANDLE hTimer = CreateWaitableTimerExW(
+        nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!hTimer) {
+        hTimer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    }
+    return hTimer;
+}
+
+uint32_t ProcessPlaybackPackets(uac1::Uac1Device& device, usbip::SubmitRequest& req) {
+    if (req.isoPackets.empty()) {
+        const size_t consumed = device.WritePlaybackPcm(
+            req.outData.data(), req.outData.size());
+        return static_cast<uint32_t>(consumed);
+    }
+
+    uint32_t totalActual = 0;
+    for (auto& pkt : req.isoPackets) {
+        const size_t off = pkt.offset;
+        const size_t len = pkt.length;
+        if (off <= req.outData.size() && len > 0) {
+            const size_t avail = std::min<size_t>(len, req.outData.size() - off);
+            const size_t written = device.WritePlaybackPcm(req.outData.data() + off, avail);
+            pkt.actualLength = static_cast<uint32_t>(written);
+            pkt.status = usbip::kStatusOk;
+            totalActual += pkt.actualLength;
+        } else {
+            pkt.actualLength = 0;
+            pkt.status = usbip::kStatusOk;
+        }
+    }
+    return totalActual;
+}
+
 struct IsoWorkItem {
     usbip::SubmitRequest req{};
     usbip::IsoTimeline::TimePoint deadline{};
+    uint32_t playbackActualLength{0};
     bool unlinked{false};
 };
 
@@ -271,16 +306,26 @@ public:
         , trackMutex_(trackMutex)
         , completedSeqs_(completedSeqs)
         , isCapture_(isCapture)
+        , hTimer_(CreateHighResTimer())
+        , hCancelEvent_(CreateEventW(nullptr, TRUE, FALSE, nullptr))
         , thread_(&EndpointIsoWorker::Run, this) {}
 
     ~EndpointIsoWorker() {
         Stop();
+        if (hTimer_) {
+            CloseHandle(hTimer_);
+            hTimer_ = nullptr;
+        }
+        if (hCancelEvent_) {
+            CloseHandle(hCancelEvent_);
+            hCancelEvent_ = nullptr;
+        }
     }
 
     bool Enqueue(IsoWorkItem&& item) {
         {
             std::lock_guard<std::mutex> lock(queueMutex_);
-            if (stopping_ || queue_.size() >= kMaxInflightPerEndpoint) {
+            if (stopping_.load(std::memory_order_acquire) || queue_.size() >= kMaxInflightPerEndpoint) {
                 return false;
             }
             queue_.push_back(std::move(item));
@@ -300,6 +345,9 @@ public:
         }
         if (activeItem_ && activeSeq_ == sequence) {
             activeUnlinked_.store(true, std::memory_order_release);
+            if (hCancelEvent_) {
+                SetEvent(hCancelEvent_);
+            }
             cv_.notify_one();
             return true;
         }
@@ -309,7 +357,10 @@ public:
     void Stop() {
         {
             std::lock_guard<std::mutex> lock(queueMutex_);
-            stopping_ = true;
+            stopping_.store(true, std::memory_order_release);
+            if (hCancelEvent_) {
+                SetEvent(hCancelEvent_);
+            }
         }
         cv_.notify_all();
         if (thread_.joinable()) {
@@ -331,29 +382,29 @@ private:
             IsoWorkItem item{};
             {
                 std::unique_lock<std::mutex> lock(queueMutex_);
-                cv_.wait(lock, [&]() { return stopping_ || !queue_.empty(); });
-                if (stopping_ && queue_.empty()) {
+                cv_.wait(lock, [&]() {
+                    return stopping_.load(std::memory_order_acquire) || !queue_.empty();
+                });
+                if (stopping_.load(std::memory_order_acquire) && queue_.empty()) {
                     break;
                 }
                 item = std::move(queue_.front());
                 queue_.pop_front();
-                if (item.unlinked) {
+                if (item.unlinked || stopping_.load(std::memory_order_acquire)) {
                     continue;
                 }
                 activeSeq_ = item.req.header.sequence;
                 activeUnlinked_.store(false, std::memory_order_release);
                 activeItem_ = true;
-            }
-
-            if (!isCapture_) {
-                // Playback OUT: deliver incoming audio into MixerCore immediately for lowest latency,
-                // then pace RET_SUBMIT to the exact USB frame schedule so usbaudio.sys stays locked to 48 kHz.
-                ProcessPlaybackPackets(item);
+                if (hCancelEvent_) {
+                    ResetEvent(hCancelEvent_);
+                }
             }
 
             WaitUntilOrCancelled(item.deadline);
 
-            const bool cancelled = stopping_ || activeUnlinked_.load(std::memory_order_acquire);
+            const bool cancelled = stopping_.load(std::memory_order_acquire) ||
+                                   activeUnlinked_.load(std::memory_order_acquire);
             if (!cancelled) {
                 if (isCapture_) {
                     ProcessCaptureAndReply(item, captureBuf);
@@ -375,49 +426,35 @@ private:
     }
 
     void WaitUntilOrCancelled(usbip::IsoTimeline::TimePoint deadline) {
+        if (stopping_.load(std::memory_order_acquire) || activeUnlinked_.load(std::memory_order_acquire)) {
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (deadline <= now) {
+            return;
+        }
+        const auto remainingNs = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now).count();
+        if (hTimer_ && hCancelEvent_) {
+            LARGE_INTEGER due{};
+            due.QuadPart = -std::max<LONGLONG>(1, static_cast<LONGLONG>(remainingNs / 100));
+            if (SetWaitableTimer(hTimer_, &due, 0, nullptr, nullptr, FALSE)) {
+                HANDLE handles[2] = {hCancelEvent_, hTimer_};
+                const DWORD timeoutMs = static_cast<DWORD>(std::clamp<long long>((remainingNs / 1000000) + 50, 50, 5000));
+                WaitForMultipleObjects(2, handles, FALSE, timeoutMs);
+                return;
+            }
+        }
         std::unique_lock<std::mutex> lock(queueMutex_);
         cv_.wait_until(lock, deadline, [&]() {
-            return stopping_ || activeUnlinked_.load(std::memory_order_acquire);
+            return stopping_.load(std::memory_order_acquire) || activeUnlinked_.load(std::memory_order_acquire);
         });
     }
 
-    void ProcessPlaybackPackets(IsoWorkItem& item) {
-        if (item.req.isoPackets.empty()) {
-            const size_t consumed = device_.WritePlaybackPcm(
-                item.req.outData.data(), item.req.outData.size());
-            item.req.body.transferLength = static_cast<uint32_t>(consumed);
-            return;
-        }
-
-        for (auto& pkt : item.req.isoPackets) {
-            const size_t off = pkt.offset;
-            const size_t len = pkt.length;
-            if (off <= item.req.outData.size() && len > 0) {
-                const size_t avail = std::min<size_t>(len, item.req.outData.size() - off);
-                const size_t written = device_.WritePlaybackPcm(item.req.outData.data() + off, avail);
-                pkt.actualLength = static_cast<uint32_t>(written);
-                pkt.status = usbip::kStatusOk;
-            } else {
-                pkt.actualLength = 0;
-                pkt.status = usbip::kStatusOk;
-            }
-        }
-    }
-
     void SendPlaybackReply(const IsoWorkItem& item) {
-        uint32_t actual = 0;
-        if (item.req.isoPackets.empty()) {
-            actual = static_cast<uint32_t>(item.req.outData.size());
-        } else {
-            for (const auto& p : item.req.isoPackets) {
-                actual += p.actualLength;
-            }
-        }
-
         const auto reply = usbip::EncodeRetSubmit(
             item.req,
             usbip::kStatusOk,
-            actual,
+            item.playbackActualLength,
             nullptr,
             0,
             item.req.isoPackets,
@@ -466,10 +503,12 @@ private:
     std::mutex queueMutex_;
     std::condition_variable cv_;
     std::deque<IsoWorkItem> queue_;
-    bool stopping_{false};
+    std::atomic<bool> stopping_{false};
     bool activeItem_{false};
     uint32_t activeSeq_{0};
     std::atomic<bool> activeUnlinked_{false};
+    HANDLE hTimer_{nullptr};
+    HANDLE hCancelEvent_{nullptr};
     std::thread thread_;
 };
 
@@ -814,6 +853,14 @@ void VirtualAudioBridge::HandleClientSocket(uintptr_t rawSock) {
         work.deadline = deadline;
 
         const bool isCapture = (work.req.EffectiveDirection() == usbip::kDirectionIn);
+        if (!isCapture) {
+            // Deliver incoming OUT PCM into MixerCore immediately upon arrival so pipelined USB
+            // startup bursts cushion the input ring without inter-URB gaps, while playbackWorker
+            // paces RET_SUBMIT completions to the exact USB frame schedule.
+            work.playbackActualLength = ProcessPlaybackPackets(device_, work.req);
+            std::vector<uint8_t>{}.swap(work.req.outData);
+        }
+
         EndpointIsoWorker& targetWorker = isCapture ? captureWorker : playbackWorker;
         if (!targetWorker.Enqueue(std::move(work))) {
             usbip::MarkIsoPacketsError(work.req.isoPackets, usbip::kStatusPipe);

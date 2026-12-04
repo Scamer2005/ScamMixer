@@ -327,6 +327,76 @@ void TestUsbipCodecAndIsoTimeline() {
     std::cout << "[PASS] TestUsbipCodecAndIsoTimeline\n";
 }
 
+void TestResamplerContinuousExactFrames() {
+    auto verifyCase = [](uint32_t srcRate, uint32_t dstRate, size_t outBlockFrames, bool testDrift) {
+        AdaptiveResampler r;
+        r.Configure(srcRate, dstRate, 8192);
+
+        const double freq = 440.0;
+        uint64_t inSampleIndex = 0;
+        std::vector<float> inBuf;
+        std::vector<float> outBuf(outBlockFrames * 2, 0.0f);
+
+        float prevOutL = 0.0f;
+        bool hasPrev = false;
+        double maxJump = 0.0;
+
+        for (int b = 0; b < 1500; ++b) {
+            if (testDrift) {
+                const double err = (b % 300 < 150) ? 0.25 : -0.25;
+                r.UpdateDriftControl(err);
+            } else if (srcRate == dstRate) {
+                // Normal jitter within deadband keeps matching-rate stream in clean bypass
+                r.UpdateDriftControl((b % 2 == 0) ? 0.05 : -0.05);
+                SM_CHECK(r.IsBypass());
+            }
+
+            const size_t needIn = r.RequiredInputFrames(outBlockFrames);
+            SM_CHECK(needIn >= 1);
+            inBuf.resize(needIn * 2);
+            for (size_t i = 0; i < needIn; ++i) {
+                const float s = 0.5f * std::sin(
+                    2.0f * kPi * static_cast<float>(freq) *
+                    static_cast<float>(inSampleIndex++) / static_cast<float>(srcRate));
+                inBuf[i * 2] = s;
+                inBuf[i * 2 + 1] = s;
+            }
+
+            const size_t produced = r.ProcessStereo(inBuf.data(), needIn, outBuf.data(), outBlockFrames);
+            SM_CHECK(produced == outBlockFrames);
+
+            for (size_t i = 0; i < produced; ++i) {
+                const float curL = outBuf[i * 2];
+                if (hasPrev) {
+                    const double diff = std::abs(static_cast<double>(curL - prevOutL));
+                    if (diff > maxJump) {
+                        maxJump = diff;
+                    }
+                }
+                prevOutL = curL;
+                hasPrev = true;
+            }
+        }
+
+        const double expectedMaxStep = 0.5 * 2.0 * kPi * freq / static_cast<double>(dstRate);
+        SM_CHECK(maxJump < expectedMaxStep * 2.2);
+    };
+
+    verifyCase(44100, 48000, 480, false);
+    verifyCase(48000, 44100, 441, false);
+    verifyCase(96000, 48000, 480, false);
+    verifyCase(48000, 48000, 480, false);
+    verifyCase(48000, 48000, 480, true);
+
+    MixerCore mixer;
+    mixer.Configure(48000, 192);
+    mixer.PrefillOutputSilence();
+    SM_CHECK(mixer.OutputAvailableFrames(0) == mixer.TargetRingBufferFillFrames());
+    SM_CHECK(mixer.OutputAvailableFrames(1) == mixer.TargetRingBufferFillFrames());
+
+    std::cout << "[PASS] TestResamplerContinuousExactFrames (0 missing frames, click-free bypass transitions)\n";
+}
+
 } // namespace
 
 int main() {
@@ -338,6 +408,7 @@ int main() {
     TestPerOutputRoutingMatrix();
     TestUac1DescriptorsAndAudioLoopback();
     TestUsbipCodecAndIsoTimeline();
+    TestResamplerContinuousExactFrames();
     std::cout << "All ScamMixer C++20 Core Tests PASSED.\n";
     return 0;
 }

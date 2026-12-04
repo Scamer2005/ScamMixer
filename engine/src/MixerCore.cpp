@@ -17,10 +17,15 @@ MixerCore::MixerCore() {
 void MixerCore::Configure(uint32_t sampleRate, uint32_t blockFrames) {
     sampleRate_ = std::max<uint32_t>(8000, sampleRate);
     blockFrames_ = std::clamp<uint32_t>(blockFrames, 32, kMaxBlockFrames);
-    targetFillFrames_ = static_cast<size_t>(blockFrames_) * 2;
+    // Cover at least 16ms so 10ms Windows WASAPI Shared & 10ms USB UAC1 blocks never underrun
+    targetFillFrames_ = std::max<size_t>(
+        static_cast<size_t>(blockFrames_) * 3,
+        (static_cast<size_t>(sampleRate_) * 16) / 1000);
 
-    // 16x block capacity prevents overflow under scheduling jitter while keeping latency low
-    const size_t ringCapacity = std::max<size_t>(blockFrames_ * 16, 4096);
+    // >= 32x block / >= 8192 frames prevents overflow under 2-3 USB URB bursts
+    const size_t ringCapacity = std::max<size_t>(
+        static_cast<size_t>(blockFrames_) * 32,
+        std::max<size_t>(targetFillFrames_ * 8, 8192));
     for (auto& ring : inputRings_) {
         ring.Resize(ringCapacity, kStereoChannels);
     }
@@ -60,6 +65,21 @@ void MixerCore::ResetBuffers() noexcept {
     }
     for (auto& ring : outputRings_) {
         ring.Reset();
+    }
+}
+
+void MixerCore::PrefillOutputSilence() noexcept {
+    std::memset(outScratch_.data(), 0, std::min(outScratch_.size(), targetFillFrames_ * kStereoChannels) * sizeof(float));
+    const size_t chunk = std::min<size_t>(targetFillFrames_, kMaxBlockFrames);
+    for (auto& ring : outputRings_) {
+        ring.Reset();
+        size_t seeded = 0;
+        while (seeded < targetFillFrames_) {
+            const size_t n = std::min<size_t>(chunk, targetFillFrames_ - seeded);
+            const size_t pushed = ring.Push(outScratch_.data(), n);
+            if (pushed == 0) break;
+            seeded += pushed;
+        }
     }
 }
 
@@ -190,9 +210,12 @@ void MixerCore::ProcessBlock(size_t frames) noexcept {
             continue;
         }
 
-        // Prevent runaway ringbuffer latency buildup if producer slightly outpaces consumer
+        // Prevent runaway ringbuffer latency buildup only when truly drifting (> ~70ms),
+        // never dropping normal 2-3 USB URB startup bursts (~30ms).
         const size_t avail = inputRings_[i].AvailableReadFrames();
-        const size_t maxAllowedFill = targetFillFrames_ * 3;
+        const size_t maxAllowedFill = std::max<size_t>(
+            targetFillFrames_ * 4,
+            (static_cast<size_t>(sampleRate_) * 70) / 1000);
         if (avail > maxAllowedFill) {
             inputRings_[i].Discard(avail - targetFillFrames_);
         }

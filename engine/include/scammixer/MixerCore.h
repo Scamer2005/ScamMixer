@@ -39,6 +39,7 @@ public:
 
     void Configure(uint32_t sampleRate, uint32_t blockFrames);
     void ResetBuffers() noexcept;
+    void PrefillOutputSilence() noexcept;
 
     // Input producers call PushInputFrames from their capture threads
     size_t PushInputFrames(uint32_t inputIndex, const float* interleavedStereo, size_t frames) noexcept;

@@ -19,6 +19,7 @@ public:
     void UpdateDriftControl(double fillRatioError) noexcept;
 
     [[nodiscard]] bool IsBypass() const noexcept;
+    [[nodiscard]] size_t RequiredInputFrames(size_t outputFrames) const noexcept;
 
     // Resamples interleaved stereo float input into interleaved stereo float output.
     // Returns number of output frames written (never exceeds maxOutputFrames).

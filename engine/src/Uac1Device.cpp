@@ -659,30 +659,27 @@ void Uac1Device::ReadCapturePcm(uint8_t* outBytes, size_t byteCount) {
     }
 
     const size_t clampedOutFrames = std::min(totalEncodeFrames, captureFloatOut_.size() / kChannels);
-    const double ratio = static_cast<double>(mixerSampleRate_) / static_cast<double>(kSampleRate);
-    size_t wantInFrames = static_cast<size_t>(std::ceil(static_cast<double>(clampedOutFrames) * ratio));
-    wantInFrames = std::clamp<size_t>(wantInFrames, 1, captureFloatIn_.size() / kChannels);
+    const double target = static_cast<double>(mixer_->TargetRingBufferFillFrames());
+    const double avail = static_cast<double>(mixer_->OutputAvailableFrames(kVirtualOutputIndex));
+    const double fillErr = (target > 1.0) ? ((avail - target) / target) : 0.0;
+    captureResampler_.UpdateDriftControl(fillErr);
 
-    if (captureResampler_.IsBypass()) {
-        mixer_->PopOutputFrames(kVirtualOutputIndex, captureFloatOut_.data(), clampedOutFrames);
-    } else {
-        const double target = static_cast<double>(mixer_->TargetRingBufferFillFrames());
-        const double avail = static_cast<double>(mixer_->OutputAvailableFrames(kVirtualOutputIndex));
-        const double fillErr = (target > 1.0) ? ((target - avail) / target) : 0.0;
-        captureResampler_.UpdateDriftControl(fillErr);
+    const size_t wantInFrames = std::clamp<size_t>(
+        captureResampler_.RequiredInputFrames(clampedOutFrames),
+        1,
+        captureFloatIn_.size() / kChannels);
 
-        mixer_->PopOutputFrames(kVirtualOutputIndex, captureFloatIn_.data(), wantInFrames);
-        const size_t produced = captureResampler_.ProcessStereo(
-            captureFloatIn_.data(),
-            wantInFrames,
-            captureFloatOut_.data(),
-            clampedOutFrames);
-        if (produced < clampedOutFrames) {
-            std::fill(
-                captureFloatOut_.begin() + static_cast<ptrdiff_t>(produced * kChannels),
-                captureFloatOut_.begin() + static_cast<ptrdiff_t>(clampedOutFrames * kChannels),
-                0.0f);
-        }
+    mixer_->PopOutputFrames(kVirtualOutputIndex, captureFloatIn_.data(), wantInFrames);
+    const size_t produced = captureResampler_.ProcessStereo(
+        captureFloatIn_.data(),
+        wantInFrames,
+        captureFloatOut_.data(),
+        clampedOutFrames);
+    if (produced < clampedOutFrames) {
+        std::fill(
+            captureFloatOut_.begin() + static_cast<ptrdiff_t>(produced * kChannels),
+            captureFloatOut_.begin() + static_cast<ptrdiff_t>(clampedOutFrames * kChannels),
+            0.0f);
     }
 
     auto encodeFrame = [&](size_t frameIdx, uint8_t dst[kFrameBytes]) {

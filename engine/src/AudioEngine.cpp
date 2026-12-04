@@ -3,10 +3,13 @@
 #include "scammixer/WasapiBackend.h"
 
 #include <windows.h>
+#include <mmsystem.h>
+#include <timeapi.h>
 #include <avrt.h>
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 
 namespace scammixer {
@@ -72,6 +75,7 @@ bool AudioEngine::Start(const SmEngineConfig& config) {
     if (deviceManager_.GetDevicesSnapshot().empty()) {
         deviceManager_.Refresh();
     }
+    mixer_.PrefillOutputSilence();
     OpenConfiguredStreams();
 
     running_.store(true, std::memory_order_release);
@@ -301,6 +305,8 @@ bool AudioEngine::ReadTelemetry(SmTelemetrySnapshot& outSnapshot) const noexcept
 }
 
 void AudioEngine::MixerThreadLoop() {
+    timeBeginPeriod(1);
+
     DWORD taskIdx = 0;
     HANDLE hMmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIdx);
     if (hMmcss) {
@@ -320,27 +326,45 @@ void AudioEngine::MixerThreadLoop() {
     const uint32_t blockFrames = mixer_.BlockFrames();
     const uint32_t rate = mixer_.SampleRate();
     const double periodSeconds = static_cast<double>(blockFrames) / static_cast<double>(rate);
-    const LONGLONG periodHns = static_cast<LONGLONG>(periodSeconds * 10000000.0);
+    const auto periodNs = std::chrono::nanoseconds(std::max<long long>(
+        100000,
+        std::llround(1000000000.0 * static_cast<double>(blockFrames) / static_cast<double>(rate))));
 
-    if (hTimer) {
-        LARGE_INTEGER due{};
-        due.QuadPart = -periodHns;
-        SetWaitableTimer(hTimer, &due, static_cast<LONG>(std::max<LONGLONG>(1, periodHns / 10000)), nullptr, nullptr, FALSE);
-    }
+    auto nextTick = std::chrono::steady_clock::now() + periodNs;
 
     double smoothedCpu = 0.0;
     uint32_t telemetryCounter = 0;
 
     while (running_.load(std::memory_order_acquire)) {
-        if (hTimer) {
-            WaitForSingleObject(hTimer, 50);
-        } else {
-            std::this_thread::sleep_for(std::chrono::microseconds(static_cast<long long>(periodSeconds * 1000000.0)));
+        const auto nowBeforeWait = std::chrono::steady_clock::now();
+        if (nowBeforeWait < nextTick) {
+            const auto remainingNs = std::chrono::duration_cast<std::chrono::nanoseconds>(nextTick - nowBeforeWait).count();
+            if (hTimer) {
+                LARGE_INTEGER due{};
+                due.QuadPart = -std::max<LONGLONG>(1, static_cast<LONGLONG>(remainingNs / 100));
+                if (SetWaitableTimer(hTimer, &due, 0, nullptr, nullptr, FALSE)) {
+                    WaitForSingleObject(hTimer, 50);
+                } else {
+                    std::this_thread::sleep_until(nextTick);
+                }
+            } else {
+                std::this_thread::sleep_until(nextTick);
+            }
+        }
+
+        if (!running_.load(std::memory_order_acquire)) {
+            break;
         }
 
         QueryPerformanceCounter(&tStart);
         mixer_.ProcessBlock(blockFrames);
         QueryPerformanceCounter(&tEnd);
+
+        nextTick += periodNs;
+        const auto afterWork = std::chrono::steady_clock::now();
+        if (afterWork - nextTick > periodNs * 4) {
+            nextTick = afterWork + periodNs;
+        }
 
         const double execSec = static_cast<double>(tEnd.QuadPart - tStart.QuadPart) / static_cast<double>(freq.QuadPart);
         const double instantCpu = (execSec / periodSeconds) * 100.0;
@@ -360,6 +384,7 @@ void AudioEngine::MixerThreadLoop() {
     if (hMmcss) {
         AvRevertMmThreadCharacteristics(hMmcss);
     }
+    timeEndPeriod(1);
 }
 
 void AudioEngine::WatchdogThreadLoop() {
