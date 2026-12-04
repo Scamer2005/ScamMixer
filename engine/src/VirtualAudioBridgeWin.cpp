@@ -641,11 +641,12 @@ void VirtualAudioBridge::HandleClientSocket(uintptr_t rawSock) {
     activeClientSocket_.store(rawSock, std::memory_order_release);
 
     auto closeClient = [&]() {
-        const uintptr_t expected = rawSock;
-        activeClientSocket_.compare_exchange_strong(
-            expected, static_cast<uintptr_t>(INVALID_SOCKET), std::memory_order_acq_rel);
-        shutdown(clientSock, SD_BOTH);
-        closesocket(clientSock);
+        uintptr_t expected = rawSock;
+        if (activeClientSocket_.compare_exchange_strong(
+                expected, static_cast<uintptr_t>(INVALID_SOCKET), std::memory_order_acq_rel)) {
+            shutdown(clientSock, SD_BOTH);
+            closesocket(clientSock);
+        }
     };
 
     std::array<uint8_t, usbip::kOpHeaderSize> opBuf{};
