@@ -10,6 +10,7 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -65,6 +66,8 @@ private:
 
     std::atomic<bool> running_{false};
     std::atomic<bool> reconnectRequested_{false};
+    std::mutex watchdogMutex_;
+    std::condition_variable watchdogCv_;
     std::thread mixerThread_;
     std::thread watchdogThread_;
 };

@@ -69,7 +69,9 @@ bool AudioEngine::Start(const SmEngineConfig& config) {
         mixer_.SetOutputMute(o, config_.outputs[o].muted != 0);
     }
 
-    deviceManager_.Refresh();
+    if (deviceManager_.GetDevicesSnapshot().empty()) {
+        deviceManager_.Refresh();
+    }
     OpenConfiguredStreams();
 
     running_.store(true, std::memory_order_release);
@@ -79,7 +81,11 @@ bool AudioEngine::Start(const SmEngineConfig& config) {
 }
 
 void AudioEngine::Stop() {
-    running_.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> wLock(watchdogMutex_);
+        running_.store(false, std::memory_order_release);
+    }
+    watchdogCv_.notify_all();
     if (mixerThread_.joinable()) {
         mixerThread_.join();
     }
@@ -205,6 +211,7 @@ void AudioEngine::SetInputEnabled(uint32_t index, bool enabled) noexcept {
         config_.inputs[index].enabled = enabled ? 1 : 0;
         mixer_.SetInputEnabled(index, enabled);
         reconnectRequested_.store(true, std::memory_order_release);
+        watchdogCv_.notify_all();
     }
 }
 
@@ -245,6 +252,7 @@ void AudioEngine::SetOutputEnabled(uint32_t index, bool enabled) noexcept {
         config_.outputs[index].enabled = enabled ? 1 : 0;
         mixer_.SetOutputEnabled(index, enabled);
         reconnectRequested_.store(true, std::memory_order_release);
+        watchdogCv_.notify_all();
     }
 }
 
@@ -356,7 +364,13 @@ void AudioEngine::MixerThreadLoop() {
 
 void AudioEngine::WatchdogThreadLoop() {
     while (running_.load(std::memory_order_acquire)) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        {
+            std::unique_lock<std::mutex> wLock(watchdogMutex_);
+            watchdogCv_.wait_for(wLock, std::chrono::milliseconds(500), [&]() {
+                return !running_.load(std::memory_order_acquire) ||
+                       reconnectRequested_.load(std::memory_order_acquire);
+            });
+        }
         if (!running_.load(std::memory_order_acquire)) {
             break;
         }

@@ -16,6 +16,8 @@
     <!-- Standard WiX v5 InstallDir UI with MIT License -->
     <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
     <WixVariable Id="WixUILicenseRtf" Value="License.rtf" />
+    <Icon Id="ScamMixerIcon.ico" SourceFile="..\gui\ScamMixer.App\Assets\ScamMixer.ico" />
+    <Property Id="ARPPRODUCTICON" Value="ScamMixerIcon.ico" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT"
               Value="Wichtiger Hinweis: Bitte starten Sie Ihren PC nach Abschluss der Installation neu. Danach erscheinen die virtuellen Geräte &quot;Lautsprecher (ScamMixer)&quot; und &quot;Mikrofon (ScamMixer)&quot;, sobald ScamMixer gestartet ist." />
 
@@ -99,7 +101,8 @@
                   Name="ScamMixer"
                   Description="Low-Latency Audio Mixer"
                   Target="[INSTALLFOLDER]ScamMixer.exe"
-                  WorkingDirectory="INSTALLFOLDER" />
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="ScamMixerIcon.ico" />
         <Shortcut Id="ScamMixerUninstallShortcut"
                   Name="ScamMixer deinstallieren"
                   Description="Deinstalliert ScamMixer"

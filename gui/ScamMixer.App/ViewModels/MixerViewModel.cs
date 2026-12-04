@@ -175,6 +175,16 @@ public sealed class ChannelStripViewModel : ObservableObject
         }
     }
 
+    public void SyncEnabledWithoutRestart(bool enabled)
+    {
+        if (_isEnabled == enabled) return;
+        _suppressCallbacks = true;
+        _isEnabled = enabled;
+        OnPropertyChanged(nameof(IsEnabled));
+        OnPropertyChanged(nameof(IsConnected));
+        _suppressCallbacks = false;
+    }
+
     public void LoadFromSettings(ChannelSettings cfg, AudioDeviceOption? matchedDevice)
     {
         _suppressCallbacks = true;
@@ -311,6 +321,16 @@ public sealed class OutputStripViewModel : ObservableObject
         }
     }
 
+    public void SyncEnabledWithoutRestart(bool enabled)
+    {
+        if (_isEnabled == enabled) return;
+        _suppressCallbacks = true;
+        _isEnabled = enabled;
+        OnPropertyChanged(nameof(IsEnabled));
+        OnPropertyChanged(nameof(IsConnected));
+        _suppressCallbacks = false;
+    }
+
     public void LoadFromSettings(OutputSettings cfg, AudioDeviceOption? matchedDevice)
     {
         _suppressCallbacks = true;
@@ -339,6 +359,7 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
     private readonly DispatcherTimer _telemetryTimer;
     private nint _engineHandle;
     private ulong _lastDeviceChangeCounter;
+    private bool _isRefreshingDevices;
 
     private AppSettings _settings;
     private bool _isSettingsOpen;
@@ -473,42 +494,50 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
     {
         if (_engineHandle == nint.Zero) return;
 
-        EngineNative.SmEngine_RefreshDevices(_engineHandle);
-        var raw = new EngineNative.SmDeviceInfo[128];
-        uint total = EngineNative.SmEngine_GetDevices(_engineHandle, raw, (uint)raw.Length);
-        uint count = Math.Min(total, (uint)raw.Length);
-
-        CaptureDevices.Clear();
-        RenderDevices.Clear();
-
-        CaptureDevices.Add(new AudioDeviceOption { Id = string.Empty, Name = "(Nicht zugewiesen)", Direction = EndpointDirection.Capture });
-        RenderDevices.Add(new AudioDeviceOption { Id = string.Empty, Name = "(Nicht zugewiesen)", Direction = EndpointDirection.Render });
-
-        for (uint i = 0; i < count; i++)
+        _isRefreshingDevices = true;
+        try
         {
-            var d = raw[i];
-            var opt = new AudioDeviceOption
+            EngineNative.SmEngine_RefreshDevices(_engineHandle);
+            var raw = new EngineNative.SmDeviceInfo[128];
+            uint total = EngineNative.SmEngine_GetDevices(_engineHandle, raw, (uint)raw.Length);
+            uint count = Math.Min(total, (uint)raw.Length);
+
+            CaptureDevices.Clear();
+            RenderDevices.Clear();
+
+            CaptureDevices.Add(new AudioDeviceOption { Id = string.Empty, Name = "(Nicht zugewiesen)", Direction = EndpointDirection.Capture });
+            RenderDevices.Add(new AudioDeviceOption { Id = string.Empty, Name = "(Nicht zugewiesen)", Direction = EndpointDirection.Render });
+
+            for (uint i = 0; i < count; i++)
             {
-                Id = d.Id ?? string.Empty,
-                Name = d.Name ?? "Unbekanntes Gerät",
-                Direction = (EndpointDirection)d.Direction,
-                BackendMode = (AudioBackendMode)d.BackendMode,
-                DefaultSampleRate = d.DefaultSampleRate,
-                Channels = d.Channels,
-                IsDefault = d.IsDefault != 0,
-                IsVirtualScamMixer = d.IsVirtualScamMixer != 0
-            };
+                var d = raw[i];
+                var opt = new AudioDeviceOption
+                {
+                    Id = d.Id ?? string.Empty,
+                    Name = d.Name ?? "Unbekanntes Gerät",
+                    Direction = (EndpointDirection)d.Direction,
+                    BackendMode = (AudioBackendMode)d.BackendMode,
+                    DefaultSampleRate = d.DefaultSampleRate,
+                    Channels = d.Channels,
+                    IsDefault = d.IsDefault != 0,
+                    IsVirtualScamMixer = d.IsVirtualScamMixer != 0
+                };
 
-            if (opt.IsVirtualScamMixer) continue;
+                if (opt.IsVirtualScamMixer) continue;
 
-            if (opt.Direction == EndpointDirection.Capture)
-                CaptureDevices.Add(opt);
-            else
-                RenderDevices.Add(opt);
+                if (opt.Direction == EndpointDirection.Capture)
+                    CaptureDevices.Add(opt);
+                else
+                    RenderDevices.Add(opt);
+            }
+
+            _lastDeviceChangeCounter = EngineNative.SmEngine_GetDeviceChangeCounter(_engineHandle);
+            SyncViewModelsFromSettings();
         }
-
-        _lastDeviceChangeCounter = EngineNative.SmEngine_GetDeviceChangeCounter(_engineHandle);
-        SyncViewModelsFromSettings();
+        finally
+        {
+            _isRefreshingDevices = false;
+        }
     }
 
     private void SyncViewModelsFromSettings()
@@ -648,15 +677,33 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
 
     internal void OnChannelDeviceChanged(uint idx, AudioDeviceOption? opt)
     {
-        _settings.Inputs[(int)idx].DeviceId = opt?.Id ?? string.Empty;
-        if (opt is not null && opt.Id.StartsWith("ASIO::", StringComparison.Ordinal))
-            _settings.Inputs[(int)idx].BackendMode = AudioBackendMode.Asio;
+        if (_isRefreshingDevices) return;
+
+        string newId = opt?.Id ?? string.Empty;
+        if (string.Equals(_settings.Inputs[(int)idx].DeviceId, newId, StringComparison.Ordinal))
+            return;
+
+        _settings.Inputs[(int)idx].DeviceId = newId;
+        if (!string.IsNullOrEmpty(newId) && !_settings.Inputs[(int)idx].Enabled)
+        {
+            _settings.Inputs[(int)idx].Enabled = true;
+            Inputs[(int)idx].SyncEnabledWithoutRestart(true);
+        }
+
+        if (opt is not null)
+        {
+            if (opt.Id.StartsWith("ASIO::", StringComparison.Ordinal))
+                _settings.Inputs[(int)idx].BackendMode = AudioBackendMode.Asio;
+            else if (_settings.Inputs[(int)idx].BackendMode == AudioBackendMode.Asio)
+                _settings.Inputs[(int)idx].BackendMode = AudioBackendMode.WasapiShared;
+        }
         _settingsService.Save(_settings);
         StartOrApplyEngine();
     }
 
     internal void OnChannelBackendChanged(uint idx, AudioBackendMode mode)
     {
+        if (_isRefreshingDevices) return;
         _settings.Inputs[(int)idx].BackendMode = mode;
         _settingsService.Save(_settings);
         StartOrApplyEngine();
@@ -688,15 +735,33 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
 
     internal void OnOutputDeviceChanged(uint idx, AudioDeviceOption? opt)
     {
-        _settings.Outputs[(int)idx].DeviceId = opt?.Id ?? string.Empty;
-        if (opt is not null && opt.Id.StartsWith("ASIO::", StringComparison.Ordinal))
-            _settings.Outputs[(int)idx].BackendMode = AudioBackendMode.Asio;
+        if (_isRefreshingDevices) return;
+
+        string newId = opt?.Id ?? string.Empty;
+        if (string.Equals(_settings.Outputs[(int)idx].DeviceId, newId, StringComparison.Ordinal))
+            return;
+
+        _settings.Outputs[(int)idx].DeviceId = newId;
+        if (!string.IsNullOrEmpty(newId) && !_settings.Outputs[(int)idx].Enabled)
+        {
+            _settings.Outputs[(int)idx].Enabled = true;
+            Outputs[(int)idx].SyncEnabledWithoutRestart(true);
+        }
+
+        if (opt is not null)
+        {
+            if (opt.Id.StartsWith("ASIO::", StringComparison.Ordinal))
+                _settings.Outputs[(int)idx].BackendMode = AudioBackendMode.Asio;
+            else if (_settings.Outputs[(int)idx].BackendMode == AudioBackendMode.Asio)
+                _settings.Outputs[(int)idx].BackendMode = AudioBackendMode.WasapiShared;
+        }
         _settingsService.Save(_settings);
         StartOrApplyEngine();
     }
 
     internal void OnOutputBackendChanged(uint idx, AudioBackendMode mode)
     {
+        if (_isRefreshingDevices) return;
         _settings.Outputs[(int)idx].BackendMode = mode;
         _settingsService.Save(_settings);
         StartOrApplyEngine();

@@ -294,11 +294,27 @@ void DeviceManager::Refresh() {
     enumerateFlow(eRender, EndpointDirection::Render);
     EnumerateAsioDrivers(found);
 
+    bool changed = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (found.size() != devices_.size()) {
+            changed = true;
+        } else {
+            for (size_t idx = 0; idx < found.size(); ++idx) {
+                if (found[idx].id != devices_[idx].id ||
+                    found[idx].name != devices_[idx].name ||
+                    found[idx].direction != devices_[idx].direction ||
+                    found[idx].isDefault != devices_[idx].isDefault) {
+                    changed = true;
+                    break;
+                }
+            }
+        }
         devices_ = std::move(found);
     }
-    changeCounter_.fetch_add(1, std::memory_order_release);
+    if (changed) {
+        changeCounter_.fetch_add(1, std::memory_order_release);
+    }
 }
 
 std::vector<DiscoveredDevice> DeviceManager::GetDevicesSnapshot() const {
