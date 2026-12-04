@@ -17,7 +17,7 @@
     <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
     <WixVariable Id="WixUILicenseRtf" Value="License.rtf" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT"
-              Value="Wichtiger Hinweis: Bitte starten Sie Ihren PC nach Abschluss der Installation neu, damit die virtuellen Audiotreiber (ScamMixer Input und ScamMixer Out) von Windows vollständig erkannt werden." />
+              Value="Wichtiger Hinweis: Bitte starten Sie Ihren PC nach Abschluss der Installation neu. Danach erscheinen die virtuellen Geräte &quot;Lautsprecher (ScamMixer)&quot; und &quot;Mikrofon (ScamMixer)&quot;, sobald ScamMixer gestartet ist." />
 
     <!-- Target Directories -->
     <StandardDirectory Id="ProgramFiles6432Folder">
@@ -53,7 +53,7 @@
 
     <CustomAction Id="UninstallDriverAction"
                   Directory="INSTALLFOLDER"
-                  ExeCommand="[System64Folder]WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[DriverScriptsFolder]Uninstall-Driver.ps1&quot;"
+                  ExeCommand="[System64Folder]WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[DriverScriptsFolder]Uninstall-Driver.ps1&quot; -DriverDir &quot;[DriverFolder].&quot;"
                   Execute="deferred"
                   Impersonate="no"
                   Return="ignore" />

@@ -23,6 +23,7 @@ AudioEngine::AudioEngine() {
 
 AudioEngine::~AudioEngine() {
     Stop();
+    virtualBridge_.Stop();
     telemetryPub_.Close();
     deviceManager_.Shutdown();
 }
@@ -49,6 +50,10 @@ bool AudioEngine::Start(const SmEngineConfig& config) {
         : TargetFramesForPreset(preset, config_.sampleRate);
 
     mixer_.Configure(config_.sampleRate, blockFrames);
+
+    // Keep the virtual UAC1 USB Audio bridge attached across settings changes so
+    // Windows/Spotify/Discord/OBS never lose "Lautsprecher/Mikrofon (ScamMixer)".
+    virtualBridge_.Start(&mixer_, config_.sampleRate);
 
     for (uint32_t i = 0; i < kTotalInputs; ++i) {
         mixer_.SetInputEnabled(i, config_.inputs[i].enabled != 0);
@@ -104,6 +109,10 @@ void AudioEngine::OpenConfiguredStreams() {
         auto mode = static_cast<AudioBackendMode>(config_.inputs[i].backendMode);
 
         if (i == kVirtualInputIndex) {
+            if (devId.empty() && virtualBridge_.IsDriverAvailable()) {
+                // VirtualAudioBridge delivers "Lautsprecher (ScamMixer)" PCM directly into MixerCore slot 3.
+                continue;
+            }
             if (devId.empty()) {
                 devId = deviceManager_.FindVirtualInputDeviceId();
             }
@@ -143,6 +152,10 @@ void AudioEngine::OpenConfiguredStreams() {
         auto mode = static_cast<AudioBackendMode>(config_.outputs[o].backendMode);
 
         if (o == kVirtualOutputIndex) {
+            if (devId.empty() && virtualBridge_.IsDriverAvailable()) {
+                // VirtualAudioBridge streams MixerCore virtual output 1 directly to "Mikrofon (ScamMixer)".
+                continue;
+            }
             if (devId.empty()) {
                 devId = deviceManager_.FindVirtualOutputRenderSinkId();
             }
@@ -396,6 +409,12 @@ void AudioEngine::PublishTelemetry(double cpuLoadPercent) noexcept {
             snap.inputs[i].actualChannels = info.actualChannels;
             snap.inputs[i].bufferFrames = info.bufferFrames;
             snap.inputs[i].latencyMs = info.latencyMs;
+        } else if (i == kVirtualInputIndex && config_.inputs[i].enabled != 0 && virtualBridge_.IsAttached()) {
+            snap.inputs[i].connectionState = static_cast<uint32_t>(DeviceConnectionState::Connected);
+            snap.inputs[i].actualSampleRate = uac1::kSampleRate;
+            snap.inputs[i].actualChannels = uac1::kChannels;
+            snap.inputs[i].bufferFrames = 480;
+            snap.inputs[i].latencyMs = 10.0f;
         } else {
             snap.inputs[i].connectionState = static_cast<uint32_t>(
                 (config_.inputs[i].enabled && config_.inputs[i].deviceId[0] != L'\0')
@@ -420,6 +439,12 @@ void AudioEngine::PublishTelemetry(double cpuLoadPercent) noexcept {
             snap.outputs[o].actualChannels = info.actualChannels;
             snap.outputs[o].bufferFrames = info.bufferFrames;
             snap.outputs[o].latencyMs = info.latencyMs;
+        } else if (o == kVirtualOutputIndex && config_.outputs[o].enabled != 0 && virtualBridge_.IsAttached()) {
+            snap.outputs[o].connectionState = static_cast<uint32_t>(DeviceConnectionState::Connected);
+            snap.outputs[o].actualSampleRate = uac1::kSampleRate;
+            snap.outputs[o].actualChannels = uac1::kChannels;
+            snap.outputs[o].bufferFrames = 480;
+            snap.outputs[o].latencyMs = 10.0f;
         } else {
             snap.outputs[o].connectionState = static_cast<uint32_t>(
                 config_.outputs[o].enabled

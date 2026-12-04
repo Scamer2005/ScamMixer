@@ -2,6 +2,8 @@
 #include "scammixer/DspUtils.h"
 #include "scammixer/LockFreeRingBuffer.h"
 #include "scammixer/MixerCore.h"
+#include "scammixer/Uac1Device.h"
+#include "scammixer/UsbipProtocol.h"
 
 #include <atomic>
 #include <cmath>
@@ -231,6 +233,100 @@ void TestPerOutputRoutingMatrix() {
     std::cout << "[PASS] TestPerOutputRoutingMatrix (Mic->B1 only, VirtualIn->A1+B1)\n";
 }
 
+void TestUac1DescriptorsAndAudioLoopback() {
+    MixerCore mixer;
+    mixer.Configure(48000, 480);
+    mixer.SetInputEnabled(kVirtualInputIndex, true);
+    mixer.SetInputGainDb(kVirtualInputIndex, 0.0f);
+    mixer.SetInputRouting(kVirtualInputIndex, kVirtualOutputIndex, true);
+    mixer.SetOutputEnabled(kVirtualOutputIndex, true);
+    mixer.SetOutputGainDb(kVirtualOutputIndex, 0.0f);
+
+    uac1::Uac1Device dev;
+    dev.BindMixer(&mixer);
+    dev.ConfigureSampleRate(48000);
+
+    // Verify Device + Config + String descriptors
+    const auto& devDesc = dev.Descriptors().DeviceDescriptor();
+    const auto& cfgDesc = dev.Descriptors().ConfigurationDescriptor();
+    SM_CHECK(devDesc.size() == 18);
+    SM_CHECK(cfgDesc.size() == 194);
+
+    // SET_CONFIGURATION(1), SET_INTERFACE(1, 1), SET_INTERFACE(2, 1)
+    const uint8_t setCfg1[8] = {0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00};
+    SM_CHECK(dev.HandleControl(uac1::SetupPacket::Parse(setCfg1), nullptr, 0).status == uac1::kUsbipStatusOk);
+    SM_CHECK(dev.IsConfigured());
+
+    const uint8_t setIf1Alt1[8] = {0x01, 0x0B, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00};
+    const uint8_t setIf2Alt1[8] = {0x01, 0x0B, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00};
+    SM_CHECK(dev.HandleControl(uac1::SetupPacket::Parse(setIf1Alt1), nullptr, 0).status == uac1::kUsbipStatusOk);
+    SM_CHECK(dev.HandleControl(uac1::SetupPacket::Parse(setIf2Alt1), nullptr, 0).status == uac1::kUsbipStatusOk);
+    SM_CHECK(dev.IsPlaybackActive());
+    SM_CHECK(dev.IsCaptureActive());
+
+    // Write 480 stereo frames of 16-bit PCM (0.5 amplitude) -> Mixer -> Capture IN
+    std::vector<uint8_t> pcmIn(480 * 4);
+    for (size_t f = 0; f < 480; ++f) {
+        const float val = 0.5f * std::sin(2.0f * kPi * 1000.0f * static_cast<float>(f) / 48000.0f);
+        const int16_t s = static_cast<int16_t>(std::lrintf(val * 32767.0f));
+        pcmIn[f * 4 + 0] = static_cast<uint8_t>(static_cast<uint16_t>(s) & 0xFFu);
+        pcmIn[f * 4 + 1] = static_cast<uint8_t>((static_cast<uint16_t>(s) >> 8) & 0xFFu);
+        pcmIn[f * 4 + 2] = pcmIn[f * 4 + 0];
+        pcmIn[f * 4 + 3] = pcmIn[f * 4 + 1];
+    }
+
+    // Feed 2 blocks so MixerCore + send smoothers reach steady state
+    for (int iter = 0; iter < 3; ++iter) {
+        SM_CHECK(dev.WritePlaybackPcm(pcmIn.data(), pcmIn.size()) == pcmIn.size());
+        mixer.ProcessBlock(480);
+    }
+
+    std::vector<uint8_t> pcmOut(480 * 4, 0);
+    dev.ReadCapturePcm(pcmOut.data(), pcmOut.size());
+
+    int16_t maxSample = 0;
+    for (size_t f = 0; f < 480; ++f) {
+        const int16_t l = static_cast<int16_t>(
+            static_cast<uint16_t>(pcmOut[f * 4 + 0]) | (static_cast<uint16_t>(pcmOut[f * 4 + 1]) << 8));
+        maxSample = std::max<int16_t>(maxSample, static_cast<int16_t>(std::abs(l)));
+    }
+    SM_CHECK(maxSample > 10000);
+    std::cout << "[PASS] TestUac1DescriptorsAndAudioLoopback (capture peak=" << maxSample << ")\n";
+}
+
+void TestUsbipCodecAndIsoTimeline() {
+    usbip::ExportedDeviceInfo info{};
+    const auto devlist = usbip::EncodeDevlistReply({info});
+    SM_CHECK(devlist.size() == usbip::kOpHeaderSize + 4 + usbip::kDeviceInfoSize + 12);
+
+    usbip::OpHeader op{};
+    SM_CHECK(usbip::OpHeader::Decode(devlist.data(), devlist.size(), op));
+    SM_CHECK(op.version == usbip::kProtocolVersion);
+    SM_CHECK(op.code == usbip::kOpRepDevlist);
+
+    const auto impOk = usbip::EncodeImportReply(0, &info);
+    SM_CHECK(impOk.size() == usbip::kOpHeaderSize + usbip::kDeviceInfoSize);
+
+    usbip::SubmitRequest req{};
+    req.header.sequence = 42;
+    req.header.direction = usbip::kDirectionIn;
+    req.header.ep = 2;
+    req.body.numberOfPackets = 2;
+    req.isoPackets = {{0, 192, 0, 0}, {192, 192, 0, 0}};
+    std::vector<uint8_t> payload(384, 0x5A);
+    usbip::MarkIsoPacketsOk(req.isoPackets, payload.size());
+    const auto ret = usbip::EncodeRetSubmit(req, usbip::kStatusOk, 384, payload.data(), payload.size(), req.isoPackets, 0);
+    SM_CHECK(ret.size() == usbip::kRetHeaderSize + payload.size() + 2 * usbip::kIsoPacketSize);
+
+    usbip::IsoTimeline tl;
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto d1 = tl.Reserve(1, 10, t0);
+    const auto d2 = tl.Reserve(1, 10, t0);
+    SM_CHECK(d1 - t0 == std::chrono::milliseconds(10));
+    SM_CHECK(d2 - t0 == std::chrono::milliseconds(20));
+    std::cout << "[PASS] TestUsbipCodecAndIsoTimeline\n";
+}
+
 } // namespace
 
 int main() {
@@ -240,6 +336,8 @@ int main() {
     TestFourInputsTwoIndependentOutputsAndSoloMute();
     TestLongRunStressStability();
     TestPerOutputRoutingMatrix();
+    TestUac1DescriptorsAndAudioLoopback();
+    TestUsbipCodecAndIsoTimeline();
     std::cout << "All ScamMixer C++20 Core Tests PASSED.\n";
     return 0;
 }

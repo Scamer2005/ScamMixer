@@ -5,33 +5,74 @@ param(
 $ErrorActionPreference = "Stop"
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 
-Write-Host "Fetching MIT-licensed SignPath-signed VirtualDrivers/Virtual-Audio-Driver release..."
-$apiUrl = "https://api.github.com/repos/VirtualDrivers/Virtual-Audio-Driver/releases/latest"
-$headers = @{ "User-Agent" = "ScamMixer-Build" }
-if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) {
-    $headers["Authorization"] = "Bearer $($env:GITHUB_TOKEN)"
+$baseUrl = "https://raw.githubusercontent.com/SnowCrescenter-tech/submixr/main/installer/driver"
+$requiredFiles = @(
+    "usbip2_ude.sys",
+    "usbip2_ude.inf",
+    "usbip2_ude.cat",
+    "usbip2_filter.sys",
+    "usbip2_filter.inf",
+    "usbip2_filter.cat",
+    "devnode.exe",
+    "usbip.exe",
+    "libusbip.dll",
+    "resources.dll",
+    "SHA256SUMS.txt"
+)
+
+function Invoke-DownloadWithRetry {
+    param(
+        [string]$Uri,
+        [string]$OutFile
+    )
+    for ($attempt = 1; $attempt -le 4; $attempt++) {
+        try {
+            Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing -TimeoutSec 60
+            return
+        } catch {
+            if ($attempt -eq 4) {
+                throw "Failed to download $Uri after 4 attempts: $_"
+            }
+            Start-Sleep -Seconds (2 * $attempt)
+        }
+    }
 }
 
-$release = Invoke-RestMethod -Uri $apiUrl -Headers $headers
-
-$zipAsset = $release.assets | Where-Object { $_.name -match "\.zip$" -and $_.name -notmatch "arm64" } | Select-Object -First 1
-if ($zipAsset) {
-    $zipPath = Join-Path $OutputDir $zipAsset.name
-    Invoke-WebRequest -Uri $zipAsset.browser_download_url -OutFile $zipPath -Headers $headers
-    Expand-Archive -Path $zipPath -DestinationPath $OutputDir -Force
-    Remove-Item $zipPath -Force
-    Write-Host "Downloaded & extracted signed MIT Virtual Audio Driver ($($release.tag_name)) to $OutputDir"
-    exit 0
+Write-Host "Fetching Microsoft WHQL-signed BSD-2-Clause usbip-win2 driver package..."
+foreach ($file in $requiredFiles) {
+    $dest = Join-Path $OutputDir $file
+    Invoke-DownloadWithRetry -Uri "$baseUrl/$file" -OutFile $dest
 }
 
-# Fallback: download raw driver files (.inf/.sys/.cat) directly if release is not zipped
-$driverAssets = $release.assets | Where-Object { $_.name -match "\.(inf|sys|cat|dll|cer)$" -and $_.name -notmatch "arm64" }
-if (-not $driverAssets) {
-    throw "Could not locate x64 driver assets in VirtualDrivers/Virtual-Audio-Driver ($($release.tag_name))."
+# Verify SHA-256 checksums for every driver artifact
+$sumsPath = Join-Path $OutputDir "SHA256SUMS.txt"
+$expectedHashes = @{}
+foreach ($line in (Get-Content -Path $sumsPath)) {
+    if ($line -match "^\s*([0-9A-Fa-f]{64})\s+\*?(.+?)\s*$") {
+        $expectedHashes[$Matches[2].Trim()] = $Matches[1].ToUpperInvariant()
+    }
 }
 
-foreach ($asset in $driverAssets) {
-    $dest = Join-Path $OutputDir $asset.name
-    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $dest -Headers $headers
+foreach ($file in $requiredFiles) {
+    if ($file -eq "SHA256SUMS.txt") { continue }
+    if (-not $expectedHashes.ContainsKey($file)) {
+        throw "SHA256SUMS.txt is missing entry for $file"
+    }
+    $actual = (Get-FileHash -Path (Join-Path $OutputDir $file) -Algorithm SHA256).Hash.ToUpperInvariant()
+    $expected = $expectedHashes[$file]
+    if ($actual -ne $expected) {
+        throw "SHA-256 checksum mismatch for $file (expected $expected, got $actual)"
+    }
 }
-Write-Host "Downloaded signed MIT Virtual Audio Driver files ($($release.tag_name)) to $OutputDir"
+
+# Verify Microsoft WHQL catalog signatures on Windows hosts
+foreach ($catFile in @("usbip2_ude.cat", "usbip2_filter.cat")) {
+    $catPath = Join-Path $OutputDir $catFile
+    $sig = Get-AuthenticodeSignature -FilePath $catPath
+    if ($sig.Status -ne [System.Management.Automation.SignatureStatus]::Valid) {
+        throw "Driver catalog signature invalid for ${catFile}: $($sig.Status) - $($sig.StatusMessage)"
+    }
+    Write-Host "Verified WHQL catalog signature: $catFile ($($sig.SignerCertificate.Subject))"
+}
+
+Write-Host "Downloaded and verified WHQL-signed usbip-win2 driver files in $OutputDir"

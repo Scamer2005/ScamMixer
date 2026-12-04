@@ -270,14 +270,14 @@ void DeviceManager::Refresh() {
                 QueryMixFormat(dev, info.defaultSampleRate, info.channels);
 
                 if (dir == EndpointDirection::Render) {
-                    if (ContainsInsensitive(info.name, L"ScamMixer Input")) {
-                        info.isVirtualScamMixer = true;
-                    } else if (ContainsInsensitive(info.name, L"ScamMixer Out Sink") ||
-                               ContainsInsensitive(info.name, L"Virtual Audio Driver")) {
+                    if (ContainsInsensitive(info.name, L"ScamMixer Out Sink") ||
+                        ContainsInsensitive(info.name, L"Virtual Audio Driver")) {
                         info.isVirtualOutRenderSink = true;
+                    } else if (ContainsInsensitive(info.name, L"ScamMixer")) {
+                        info.isVirtualScamMixer = true;
                     }
                 } else {
-                    if (ContainsInsensitive(info.name, L"ScamMixer Out") ||
+                    if (ContainsInsensitive(info.name, L"ScamMixer") ||
                         ContainsInsensitive(info.name, L"Virtual Mic Driver")) {
                         info.isVirtualScamMixer = true;
                     }

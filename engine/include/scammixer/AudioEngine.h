@@ -6,6 +6,7 @@
 #include "scammixer/MixerCore.h"
 #include "scammixer/TelemetryShm.h"
 #include "scammixer/Types.h"
+#include "scammixer/VirtualAudioBridge.h"
 
 #include <array>
 #include <atomic>
@@ -57,6 +58,7 @@ private:
     DeviceManager deviceManager_;
     MixerCore mixer_;
     TelemetryShmPublisher telemetryPub_;
+    VirtualAudioBridge virtualBridge_;
 
     std::array<std::unique_ptr<IAudioEndpointStream>, kTotalInputs> inputStreams_;
     std::array<std::unique_ptr<IAudioEndpointStream>, kTotalOutputs> outputStreams_;

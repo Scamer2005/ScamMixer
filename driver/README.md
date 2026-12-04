@@ -1,21 +1,19 @@
 # ScamMixer Virtual Audio Driver Module
 
-ScamMixer benötigt echte virtuelle Windows-Audiogeräte:
-- **ScamMixer Input** (Wiedergabe-Endpunkt für Spotify, Browser, Spiele, Discord)
-- **ScamMixer Out** (Aufnahme-Endpunkt für Discord, OBS, TeamSpeak)
+ScamMixer stellt für Windows echte bidirektionale virtuelle Audiogeräte bereit:
+- **Lautsprecher (ScamMixer)** (Wiedergabe-Endpunkt für Spotify, Browser, Spiele, Discord -> Kanal 4 *ScamMixer Input*)
+- **Mikrofon (ScamMixer)** (Aufnahme-Endpunkt für Discord, OBS, TeamSpeak <- Ausgang *B1: ScamMixer Out*)
 
-## Lizenz & Treibersignierung (Windows 10 / 11 x64)
+## Architektur & Treibersignierung (Windows 10 & 11 x64, Secure Boot kompatibel)
 
-Unter 64-Bit-Windows mit aktiviertem Secure Boot erlaubt Microsoft ausschließlich Kernel-Treiber (`.sys`), die entweder über Microsoft WHQL / Attestation Signing (EV-Zertifikat) oder über ein anerkanntes Open-Source-Signing-Programm (z. B. SignPath.io) signiert sind.
+Windows mit aktiviertem Secure Boot erlaubt ausschließlich Kernel-Treiber (`.sys`), die gültig signiert sind.
+ScamMixer verwendet deshalb keinen unsignierten oder Test-Signing-Kernel-Audio-Treiber, sondern:
 
-Dieses Modul unterstützt zwei nahtlose Wege auf MIT-Lizenzbasis:
+1. **Microsoft-WHQL-signierter Open-Source-Hostcontroller (`usbip-win2`, BSD-2-Clause):**
+   - `usbip2_ude.sys` + `usbip2_filter.sys` tragen eine offizielle **Microsoft Windows Hardware Compatibility Publisher (WHQL)**-Signatur und unterstützen Windows 10 (ab Build 17763 / 18362) sowie Windows 11 mit aktiviertem Secure Boot ohne Test-Signing-Modus.
+   - `scripts/Fetch-SignedOpenSourceDriver.ps1` lädt die signierten Treiberdateien, prüft alle SHA-256-Prüfsummen und validiert die Katalogsignaturen.
+   - `scripts/Install-Driver.ps1` registriert die Treiber per 64-Bit-`pnputil.exe` und legt den virtuellen USB-Hostcontroller-Knoten `ROOT\USBIP_WIN2\UDE` über `devnode.exe` (mit SetupAPI-Fallback) an.
 
-1. **Integrierter SignPath-signierter Open-Source-Treiber (Standard für `ScamMixer-Setup.exe`):**
-   - `scripts/Fetch-SignedOpenSourceDriver.ps1` lädt das offiziell signierte MIT-Release von `VirtualDrivers/Virtual-Audio-Driver` herunter.
-   - `scripts/Install-Driver.ps1` registriert das Treiberpaket per `pnputil.exe /add-driver ... /install` und benennt die Endpunkte über die Windows Endpoint-Property-Registry sauber für ScamMixer.
-   - Funktioniert auf Endanwender-PCs **ohne** Deaktivierung von Secure Boot oder Test-Signing-Modus.
-
-2. **Eigenes isoliertes Dual-Endpoint WDM/WaveRT-Treibermodul (`ScamMixerVAD/`):**
-   - Basiert auf dem MIT-lizenzierten Microsoft-SysVAD-Muster (PortCls + WaveRT) und trennt `ScamMixer Input` (Render + Loopback) strikt von `ScamMixer Out` (separater Render-Sink -> Capture-Ringpuffer), um jegliches Übersprechen auszuschließen.
-   - Für lokale Tests ohne EV-Zertifikat liegt `scripts/New-DevTestCert.ps1` bei (erfordert Test-Signing-Modus `bcdedit /set testsigning on`).
-   - Für Releases lässt sich das kompilierte `ScamMixerVAD.sys` in GitHub Actions über ein eigenes SignPath- oder EV-Code-Signing-Zertifikat signieren.
+2. **Standardmäßiger Windows-UAC1-Audiotreiber (`usbaudio.sys`):**
+   - `ScamMixer.Engine.dll` (`VirtualAudioBridgeWin.cpp`, `Uac1Device.cpp`, `UsbipProtocol.cpp`) betreibt ein lokales USB-Audio-Class-1.0-Verbundgerät (`127.0.0.1`) und hängt es beim Start automatisch ohne Admin-Abfrage an den virtuellen Hostcontroller an.
+   - Windows lädt automatisch seinen signierten Standardtreiber `usbaudio.sys` und stellt **Lautsprecher (ScamMixer)** sowie **Mikrofon (ScamMixer)** mit 48 kHz / 16-Bit Stereo für alle Windows-Anwendungen bereit.

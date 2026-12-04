@@ -70,12 +70,31 @@ jobs:
           }
           Copy-Item $dll.FullName "dist-package/app/" -Force
 
-      - name: Fetch SignPath-Signed MIT Virtual Audio Driver
+      - name: Fetch WHQL-Signed usbip-win2 Virtual Driver
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ./driver/scripts/Fetch-SignedOpenSourceDriver.ps1 -OutputDir "dist-package/driver"
+
+      - name: Stage MSVC x64 Runtime DLLs for Engine and Driver Tools
+        shell: pwsh
+        run: |
+          $redistRoot = $env:VCToolsRedistDir
+          if (-not $redistRoot) {
+            $redistRoot = Get-ChildItem "C:\Program Files*\Microsoft Visual Studio" -Directory -Recurse -Filter "MSVC" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+          }
+          if ($redistRoot) {
+            $crtDlls = Get-ChildItem -Path $redistRoot -Include "vcruntime140.dll","vcruntime140_1.dll","msvcp140.dll" -Recurse -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match "\\x64\\" -and $_.FullName -notmatch "onecore|debug_nonredist" } |
+              Group-Object Name |
+              ForEach-Object { $_.Group | Select-Object -First 1 }
+            foreach ($dll in $crtDlls) {
+              Copy-Item $dll.FullName "dist-package/app/" -Force
+              Copy-Item $dll.FullName "dist-package/driver/" -Force
+              Write-Host "Staged runtime DLL: $($dll.FullName)"
+            }
+          }
 
       - name: Build ScamMixer MSI Installer with WiX v5
         shell: pwsh

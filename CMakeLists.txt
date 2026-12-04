@@ -19,18 +19,21 @@ add_library(scammixer_core STATIC
     engine/src/DspUtils.cpp
     engine/src/AdaptiveResampler.cpp
     engine/src/MixerCore.cpp
+    engine/src/Uac1Device.cpp
+    engine/src/UsbipProtocol.cpp
 )
 target_include_directories(scammixer_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/include
 )
 
 if(WIN32)
-    # Full Windows Real-Time Audio Engine DLL (WASAPI Shared/Exclusive + ASIO + Device Manager)
+    # Full Windows Real-Time Audio Engine DLL (WASAPI Shared/Exclusive + ASIO + USB/IP UAC1 Virtual Bridge)
     add_library(ScamMixer.Engine SHARED
         engine/src/DeviceManagerWin.cpp
         engine/src/WasapiBackendWin.cpp
         engine/src/AsioBackendWin.cpp
         engine/src/TelemetryShmWin.cpp
+        engine/src/VirtualAudioBridgeWin.cpp
         engine/src/AudioEngine.cpp
         engine/src/EngineApi.cpp
     )
@@ -43,6 +46,7 @@ if(WIN32)
         mmdevapi
         ksuser
         winmm
+        ws2_32
     )
     set_target_properties(ScamMixer.Engine PROPERTIES
         OUTPUT_NAME "ScamMixer.Engine"

@@ -1,0 +1,843 @@
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <mmsystem.h>
+#include <timeapi.h>
+#include <avrt.h>
+
+#include "scammixer/VirtualAudioBridge.h"
+#include "scammixer/UsbipProtocol.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace scammixer {
+
+namespace {
+
+constexpr const char* kBusId = "1-1";
+constexpr uint32_t kMaxInflightPerEndpoint = 64;
+
+bool SendAll(SOCKET sock, const uint8_t* data, size_t len) noexcept {
+    size_t sent = 0;
+    while (sent < len) {
+        const int chunk = static_cast<int>(std::min<size_t>(len - sent, 65536));
+        const int n = send(sock, reinterpret_cast<const char*>(data + sent), chunk, 0);
+        if (n <= 0) {
+            return false;
+        }
+        sent += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+bool RecvAll(SOCKET sock, uint8_t* dst, size_t len) noexcept {
+    size_t got = 0;
+    while (got < len) {
+        const int chunk = static_cast<int>(std::min<size_t>(len - got, 65536));
+        const int n = recv(sock, reinterpret_cast<char*>(dst + got), chunk, 0);
+        if (n <= 0) {
+            return false;
+        }
+        got += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+void CloseSocketAtomic(std::atomic<uintptr_t>& slot) noexcept {
+    const uintptr_t raw = slot.exchange(static_cast<uintptr_t>(INVALID_SOCKET), std::memory_order_acq_rel);
+    if (raw != static_cast<uintptr_t>(INVALID_SOCKET)) {
+        const SOCKET sock = static_cast<SOCKET>(raw);
+        shutdown(sock, SD_BOTH);
+        closesocket(sock);
+    }
+}
+
+usbip::ExportedDeviceInfo MakeExportedDeviceInfo() {
+    usbip::ExportedDeviceInfo info{};
+    info.path = "/sys/devices/platform/scammixer/1-1";
+    info.busId = kBusId;
+    info.busnum = 1;
+    info.devnum = 1;
+    info.speed = usbip::kSpeedFull;
+    info.idVendor = uac1::kVendorId;
+    info.idProduct = uac1::kProductId;
+    info.bcdDevice = uac1::kBcdDevice;
+    info.deviceClass = 0x00;
+    info.deviceSubclass = 0x00;
+    info.deviceProtocol = 0x00;
+    info.configurationValue = uac1::kConfigurationValue;
+    info.numConfigurations = 1;
+    info.numInterfaces = uac1::kNumInterfaces;
+    return info;
+}
+
+std::wstring GetDllDirectory() {
+    HMODULE hMod = nullptr;
+    if (!GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&MakeExportedDeviceInfo),
+            &hMod) ||
+        !hMod) {
+        return {};
+    }
+
+    std::wstring path(MAX_PATH, L'\0');
+    const DWORD len = GetModuleFileNameW(hMod, path.data(), static_cast<DWORD>(path.size()));
+    if (len == 0) {
+        return {};
+    }
+    path.resize(len);
+    const size_t slash = path.find_last_of(L"\\/");
+    return (slash == std::wstring::npos) ? std::wstring{} : path.substr(0, slash);
+}
+
+bool FileExistsW(const std::wstring& path) noexcept {
+    const DWORD attr = GetFileAttributesW(path.c_str());
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+std::wstring FindUsbipExePath() {
+    const std::wstring dllDir = GetDllDirectory();
+    if (!dllDir.empty()) {
+        const std::wstring candidate1 = dllDir + L"\\driver\\usbip.exe";
+        if (FileExistsW(candidate1)) {
+            return candidate1;
+        }
+        const std::wstring candidate2 = dllDir + L"\\usbip.exe";
+        if (FileExistsW(candidate2)) {
+            return candidate2;
+        }
+    }
+
+    const std::wstring systemFallback = L"C:\\Program Files\\USBip\\usbip.exe";
+    if (FileExistsW(systemFallback)) {
+        return systemFallback;
+    }
+    return {};
+}
+
+struct ProcessResult {
+    bool launched{false};
+    DWORD exitCode{1};
+    std::string stdOut;
+};
+
+ProcessResult RunHiddenProcess(const std::wstring& exePath, const std::wstring& args, DWORD timeoutMs) {
+    ProcessResult res{};
+    if (exePath.empty()) {
+        return res;
+    }
+
+    const size_t slash = exePath.find_last_of(L"\\/");
+    const std::wstring workDir = (slash == std::wstring::npos) ? std::wstring{} : exePath.substr(0, slash);
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE readPipe = nullptr;
+    HANDLE writePipe = nullptr;
+    if (!CreatePipe(&readPipe, &writePipe, &sa, 0)) {
+        return res;
+    }
+    SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
+    si.wShowWindow = SW_HIDE;
+    si.hStdOutput = writePipe;
+    si.hStdError = writePipe;
+    si.hStdInput = nullptr;
+
+    std::wstring cmdLine = L"\"" + exePath + L"\" " + args;
+    std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
+    cmdBuf.push_back(L'\0');
+
+    PROCESS_INFORMATION pi{};
+    const BOOL ok = CreateProcessW(
+        exePath.c_str(),
+        cmdBuf.data(),
+        nullptr,
+        nullptr,
+        TRUE,
+        CREATE_NO_WINDOW,
+        nullptr,
+        workDir.empty() ? nullptr : workDir.c_str(),
+        &si,
+        &pi);
+
+    CloseHandle(writePipe);
+    writePipe = nullptr;
+
+    if (!ok) {
+        CloseHandle(readPipe);
+        return res;
+    }
+
+    res.launched = true;
+
+    const DWORD waitRc = WaitForSingleObject(pi.hProcess, timeoutMs);
+    if (waitRc == WAIT_TIMEOUT) {
+        TerminateProcess(pi.hProcess, 1);
+    }
+    GetExitCodeProcess(pi.hProcess, &res.exitCode);
+
+    // Drain pipe without blocking
+    DWORD avail = 0;
+    char buf[1024];
+    while (PeekNamedPipe(readPipe, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+        DWORD readBytes = 0;
+        const DWORD toRead = std::min<DWORD>(avail, sizeof(buf));
+        if (!ReadFile(readPipe, buf, toRead, &readBytes, nullptr) || readBytes == 0) {
+            break;
+        }
+        res.stdOut.append(buf, buf + readBytes);
+    }
+
+    CloseHandle(readPipe);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return res;
+}
+
+std::vector<int> ParseLocalAttachedPorts(const std::string& portOutput) {
+    std::vector<int> ports;
+    std::istringstream iss(portOutput);
+    std::string line;
+    int currentPort = -1;
+
+    while (std::getline(iss, line)) {
+        const size_t portPos = line.find("Port ");
+        if (portPos != std::string::npos) {
+            currentPort = -1;
+            const size_t numStart = portPos + 5;
+            if (numStart < line.size() && line[numStart] >= '0' && line[numStart] <= '9') {
+                currentPort = std::atoi(line.c_str() + numStart);
+            }
+            continue;
+        }
+
+        if (currentPort >= 0 &&
+            line.find("127.0.0.1") != std::string::npos &&
+            line.find("1-1") != std::string::npos) {
+            if (std::find(ports.begin(), ports.end(), currentPort) == ports.end()) {
+                ports.push_back(currentPort);
+            }
+            currentPort = -1;
+        }
+    }
+    return ports;
+}
+
+struct IsoWorkItem {
+    usbip::SubmitRequest req{};
+    usbip::IsoTimeline::TimePoint deadline{};
+    bool unlinked{false};
+};
+
+class EndpointIsoWorker {
+public:
+    EndpointIsoWorker(
+        SOCKET clientSock,
+        uac1::Uac1Device& device,
+        std::mutex& sendMutex,
+        std::mutex& trackMutex,
+        std::unordered_set<uint32_t>& completedSeqs,
+        bool isCapture)
+        : clientSock_(clientSock)
+        , device_(device)
+        , sendMutex_(sendMutex)
+        , trackMutex_(trackMutex)
+        , completedSeqs_(completedSeqs)
+        , isCapture_(isCapture)
+        , thread_(&EndpointIsoWorker::Run, this) {}
+
+    ~EndpointIsoWorker() {
+        Stop();
+    }
+
+    bool Enqueue(IsoWorkItem&& item) {
+        {
+            std::lock_guard<std::mutex> lock(queueMutex_);
+            if (stopping_ || queue_.size() >= kMaxInflightPerEndpoint) {
+                return false;
+            }
+            queue_.push_back(std::move(item));
+        }
+        cv_.notify_one();
+        return true;
+    }
+
+    bool TryUnlink(uint32_t sequence) {
+        std::lock_guard<std::mutex> lock(queueMutex_);
+        for (auto& item : queue_) {
+            if (item.req.header.sequence == sequence) {
+                item.unlinked = true;
+                cv_.notify_one();
+                return true;
+            }
+        }
+        if (activeItem_ && activeSeq_ == sequence) {
+            activeUnlinked_.store(true, std::memory_order_release);
+            cv_.notify_one();
+            return true;
+        }
+        return false;
+    }
+
+    void Stop() {
+        {
+            std::lock_guard<std::mutex> lock(queueMutex_);
+            stopping_ = true;
+        }
+        cv_.notify_all();
+        if (thread_.joinable()) {
+            thread_.join();
+        }
+    }
+
+private:
+    void Run() {
+        DWORD taskIdx = 0;
+        HANDLE hMmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIdx);
+        if (hMmcss) {
+            AvSetMmThreadPriority(hMmcss, AVRT_PRIORITY_CRITICAL);
+        }
+
+        std::vector<uint8_t> captureBuf;
+
+        while (true) {
+            IsoWorkItem item{};
+            {
+                std::unique_lock<std::mutex> lock(queueMutex_);
+                cv_.wait(lock, [&]() { return stopping_ || !queue_.empty(); });
+                if (stopping_ && queue_.empty()) {
+                    break;
+                }
+                item = std::move(queue_.front());
+                queue_.pop_front();
+                if (item.unlinked) {
+                    continue;
+                }
+                activeSeq_ = item.req.header.sequence;
+                activeUnlinked_.store(false, std::memory_order_release);
+                activeItem_ = true;
+            }
+
+            if (!isCapture_) {
+                // Playback OUT: deliver incoming audio into MixerCore immediately for lowest latency,
+                // then pace RET_SUBMIT to the exact USB frame schedule so usbaudio.sys stays locked to 48 kHz.
+                ProcessPlaybackPackets(item);
+            }
+
+            WaitUntilOrCancelled(item.deadline);
+
+            const bool cancelled = stopping_ || activeUnlinked_.load(std::memory_order_acquire);
+            if (!cancelled) {
+                if (isCapture_) {
+                    ProcessCaptureAndReply(item, captureBuf);
+                } else {
+                    SendPlaybackReply(item);
+                }
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(queueMutex_);
+                activeItem_ = false;
+                activeSeq_ = 0;
+            }
+        }
+
+        if (hMmcss) {
+            AvRevertMmThreadCharacteristics(hMmcss);
+        }
+    }
+
+    void WaitUntilOrCancelled(usbip::IsoTimeline::TimePoint deadline) {
+        std::unique_lock<std::mutex> lock(queueMutex_);
+        cv_.wait_until(lock, deadline, [&]() {
+            return stopping_ || activeUnlinked_.load(std::memory_order_acquire);
+        });
+    }
+
+    void ProcessPlaybackPackets(IsoWorkItem& item) {
+        if (item.req.isoPackets.empty()) {
+            const size_t consumed = device_.WritePlaybackPcm(
+                item.req.outData.data(), item.req.outData.size());
+            item.req.body.transferLength = static_cast<uint32_t>(consumed);
+            return;
+        }
+
+        for (auto& pkt : item.req.isoPackets) {
+            const size_t off = pkt.offset;
+            const size_t len = pkt.length;
+            if (off <= item.req.outData.size() && len > 0) {
+                const size_t avail = std::min<size_t>(len, item.req.outData.size() - off);
+                const size_t written = device_.WritePlaybackPcm(item.req.outData.data() + off, avail);
+                pkt.actualLength = static_cast<uint32_t>(written);
+                pkt.status = usbip::kStatusOk;
+            } else {
+                pkt.actualLength = 0;
+                pkt.status = usbip::kStatusOk;
+            }
+        }
+    }
+
+    void SendPlaybackReply(const IsoWorkItem& item) {
+        uint32_t actual = 0;
+        if (item.req.isoPackets.empty()) {
+            actual = static_cast<uint32_t>(item.req.outData.size());
+        } else {
+            for (const auto& p : item.req.isoPackets) {
+                actual += p.actualLength;
+            }
+        }
+
+        const auto reply = usbip::EncodeRetSubmit(
+            item.req,
+            usbip::kStatusOk,
+            actual,
+            nullptr,
+            0,
+            item.req.isoPackets,
+            0);
+        MarkAndSend(item.req.header.sequence, reply);
+    }
+
+    void ProcessCaptureAndReply(IsoWorkItem& item, std::vector<uint8_t>& captureBuf) {
+        const size_t payloadLen = usbip::ComputeIsoInPayloadLength(item.req.body, item.req.isoPackets);
+        captureBuf.resize(payloadLen);
+        if (payloadLen > 0) {
+            device_.ReadCapturePcm(captureBuf.data(), payloadLen);
+        }
+        usbip::MarkIsoPacketsOk(item.req.isoPackets, payloadLen);
+
+        const auto reply = usbip::EncodeRetSubmit(
+            item.req,
+            usbip::kStatusOk,
+            static_cast<uint32_t>(payloadLen),
+            captureBuf.data(),
+            payloadLen,
+            item.req.isoPackets,
+            0);
+        MarkAndSend(item.req.header.sequence, reply);
+    }
+
+    void MarkAndSend(uint32_t sequence, const std::vector<uint8_t>& bytes) {
+        std::lock_guard<std::mutex> lock(sendMutex_);
+        {
+            std::lock_guard<std::mutex> tLock(trackMutex_);
+            completedSeqs_.insert(sequence);
+            if (completedSeqs_.size() > 2048) {
+                completedSeqs_.clear();
+            }
+        }
+        SendAll(clientSock_, bytes.data(), bytes.size());
+    }
+
+    SOCKET clientSock_;
+    uac1::Uac1Device& device_;
+    std::mutex& sendMutex_;
+    std::mutex& trackMutex_;
+    std::unordered_set<uint32_t>& completedSeqs_;
+    bool isCapture_;
+
+    std::mutex queueMutex_;
+    std::condition_variable cv_;
+    std::deque<IsoWorkItem> queue_;
+    bool stopping_{false};
+    bool activeItem_{false};
+    uint32_t activeSeq_{0};
+    std::atomic<bool> activeUnlinked_{false};
+    std::thread thread_;
+};
+
+} // namespace
+
+VirtualAudioBridge::~VirtualAudioBridge() {
+    Stop();
+}
+
+bool VirtualAudioBridge::Start(MixerCore* mixer, uint32_t mixerSampleRate) {
+    if (running_.load(std::memory_order_acquire)) {
+        device_.BindMixer(mixer);
+        device_.ConfigureSampleRate(mixerSampleRate);
+        return true;
+    }
+
+    WSADATA wsa{};
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+        return false;
+    }
+
+    SOCKET listenSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (listenSock == INVALID_SOCKET) {
+        WSACleanup();
+        return false;
+    }
+
+    int opt = 1;
+    setsockopt(listenSock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&opt), sizeof(opt));
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+
+    if (bind(listenSock, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR ||
+        listen(listenSock, SOMAXCONN) == SOCKET_ERROR) {
+        closesocket(listenSock);
+        WSACleanup();
+        return false;
+    }
+
+    sockaddr_in bound{};
+    int boundLen = sizeof(bound);
+    if (getsockname(listenSock, reinterpret_cast<sockaddr*>(&bound), &boundLen) == SOCKET_ERROR) {
+        closesocket(listenSock);
+        WSACleanup();
+        return false;
+    }
+
+    const uint16_t port = ntohs(bound.sin_port);
+    tcpPort_.store(port, std::memory_order_release);
+    listenSocket_.store(static_cast<uintptr_t>(listenSock), std::memory_order_release);
+
+    device_.BindMixer(mixer);
+    device_.ConfigureSampleRate(mixerSampleRate);
+    device_.ResetSessionState();
+
+    usbipExePath_ = FindUsbipExePath();
+    driverToolFound_.store(!usbipExePath_.empty(), std::memory_order_release);
+
+    attached_.store(false, std::memory_order_release);
+    running_.store(true, std::memory_order_release);
+
+    serverThread_ = std::thread(&VirtualAudioBridge::ServerThreadMain, this);
+    attachThread_ = std::thread(&VirtualAudioBridge::AttachThreadMain, this);
+    return true;
+}
+
+void VirtualAudioBridge::UpdateMixerSampleRate(uint32_t mixerSampleRate) {
+    device_.ConfigureSampleRate(mixerSampleRate);
+}
+
+void VirtualAudioBridge::Stop() {
+    const bool wasRunning = running_.exchange(false, std::memory_order_acq_rel);
+    if (!wasRunning) {
+        return;
+    }
+
+    if (!usbipExePath_.empty()) {
+        DetachLocalPorts(usbipExePath_);
+    }
+
+    CloseSocketAtomic(activeClientSocket_);
+    CloseSocketAtomic(listenSocket_);
+
+    if (attachThread_.joinable()) {
+        attachThread_.join();
+    }
+    if (serverThread_.joinable()) {
+        serverThread_.join();
+    }
+
+    attached_.store(false, std::memory_order_release);
+    tcpPort_.store(0, std::memory_order_release);
+    device_.ResetSessionState();
+    WSACleanup();
+}
+
+void VirtualAudioBridge::DetachLocalPorts(const std::wstring& usbipExePath) {
+    if (usbipExePath.empty()) {
+        return;
+    }
+    const auto listRes = RunHiddenProcess(usbipExePath, L"port", 5000);
+    if (!listRes.launched) {
+        return;
+    }
+    const auto ports = ParseLocalAttachedPorts(listRes.stdOut);
+    for (int p : ports) {
+        const std::wstring detachArgs = L"detach -p " + std::to_wstring(p);
+        RunHiddenProcess(usbipExePath, detachArgs, 5000);
+    }
+}
+
+void VirtualAudioBridge::AttachThreadMain() {
+    if (usbipExePath_.empty()) {
+        return;
+    }
+
+    // Remove stale USB/IP attachments left over from a prior crash
+    DetachLocalPorts(usbipExePath_);
+
+    const uint16_t port = tcpPort_.load(std::memory_order_acquire);
+    const std::wstring attachArgs =
+        L"--tcp-port " + std::to_wstring(port) + L" attach -r 127.0.0.1 -b 1-1";
+
+    for (int attempt = 0; attempt < 20 && running_.load(std::memory_order_acquire); ++attempt) {
+        if (attached_.load(std::memory_order_acquire)) {
+            return;
+        }
+        const auto res = RunHiddenProcess(usbipExePath_, attachArgs, 8000);
+        if (res.launched && res.exitCode == 0) {
+            return;
+        }
+        for (int waitSlice = 0; waitSlice < 10 && running_.load(std::memory_order_acquire); ++waitSlice) {
+            if (attached_.load(std::memory_order_acquire)) {
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        }
+    }
+}
+
+void VirtualAudioBridge::ServerThreadMain() {
+    while (running_.load(std::memory_order_acquire)) {
+        const SOCKET listenSock = static_cast<SOCKET>(listenSocket_.load(std::memory_order_acquire));
+        if (listenSock == INVALID_SOCKET) {
+            break;
+        }
+
+        SOCKET client = accept(listenSock, nullptr, nullptr);
+        if (client == INVALID_SOCKET) {
+            if (!running_.load(std::memory_order_acquire)) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            continue;
+        }
+
+        int nodelay = 1;
+        setsockopt(client, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
+
+        HandleClientSocket(static_cast<uintptr_t>(client));
+    }
+}
+
+void VirtualAudioBridge::HandleClientSocket(uintptr_t rawSock) {
+    const SOCKET clientSock = static_cast<SOCKET>(rawSock);
+    activeClientSocket_.store(rawSock, std::memory_order_release);
+
+    auto closeClient = [&]() {
+        const uintptr_t expected = rawSock;
+        activeClientSocket_.compare_exchange_strong(
+            expected, static_cast<uintptr_t>(INVALID_SOCKET), std::memory_order_acq_rel);
+        shutdown(clientSock, SD_BOTH);
+        closesocket(clientSock);
+    };
+
+    std::array<uint8_t, usbip::kOpHeaderSize> opBuf{};
+    if (!RecvAll(clientSock, opBuf.data(), opBuf.size())) {
+        closeClient();
+        return;
+    }
+
+    usbip::OpHeader opHdr{};
+    if (!usbip::OpHeader::Decode(opBuf.data(), opBuf.size(), opHdr)) {
+        closeClient();
+        return;
+    }
+
+    const usbip::ExportedDeviceInfo exportInfo = MakeExportedDeviceInfo();
+
+    if (opHdr.code == usbip::kOpReqDevlist) {
+        const auto reply = usbip::EncodeDevlistReply({exportInfo});
+        SendAll(clientSock, reply.data(), reply.size());
+        closeClient();
+        return;
+    }
+
+    if (opHdr.code != usbip::kOpReqImport) {
+        closeClient();
+        return;
+    }
+
+    std::array<uint8_t, usbip::kBusIdSize> busBuf{};
+    if (!RecvAll(clientSock, busBuf.data(), busBuf.size())) {
+        closeClient();
+        return;
+    }
+
+    const std::string requestedBus = usbip::ReadFixedString(busBuf.data(), busBuf.size());
+    if (requestedBus != kBusId) {
+        const auto errReply = usbip::EncodeImportReply(1, nullptr);
+        SendAll(clientSock, errReply.data(), errReply.size());
+        closeClient();
+        return;
+    }
+
+    const auto okReply = usbip::EncodeImportReply(0, &exportInfo);
+    if (!SendAll(clientSock, okReply.data(), okReply.size())) {
+        closeClient();
+        return;
+    }
+
+    device_.ResetSessionState();
+    attached_.store(true, std::memory_order_release);
+
+    timeBeginPeriod(1);
+
+    std::mutex sendMutex;
+    std::mutex trackMutex;
+    std::unordered_set<uint32_t> completedSeqs;
+    usbip::IsoTimeline timeline;
+
+    EndpointIsoWorker playbackWorker(clientSock, device_, sendMutex, trackMutex, completedSeqs, false);
+    EndpointIsoWorker captureWorker(clientSock, device_, sendMutex, trackMutex, completedSeqs, true);
+
+    std::array<uint8_t, usbip::kBasicHeaderSize> basicBuf{};
+    std::array<uint8_t, usbip::kSubmitBodySize> bodyBuf{};
+
+    while (running_.load(std::memory_order_acquire)) {
+        if (!RecvAll(clientSock, basicBuf.data(), basicBuf.size())) {
+            break;
+        }
+
+        usbip::BasicHeader hdr{};
+        if (!usbip::BasicHeader::Decode(basicBuf.data(), basicBuf.size(), hdr)) {
+            break;
+        }
+
+        if (!RecvAll(clientSock, bodyBuf.data(), bodyBuf.size())) {
+            break;
+        }
+
+        if (hdr.command == usbip::kCmdUnlink) {
+            // In CMD_UNLINK, bytes 0..3 of the body carry the target sequence number
+            const uint32_t targetSeq =
+                (static_cast<uint32_t>(bodyBuf[0]) << 24) |
+                (static_cast<uint32_t>(bodyBuf[1]) << 16) |
+                (static_cast<uint32_t>(bodyBuf[2]) << 8) |
+                static_cast<uint32_t>(bodyBuf[3]);
+
+            const bool unlinked = playbackWorker.TryUnlink(targetSeq) || captureWorker.TryUnlink(targetSeq);
+            const int32_t unlinkStatus = unlinked ? usbip::kStatusConnReset : usbip::kStatusOk;
+            const auto reply = usbip::EncodeRetUnlink(hdr.sequence, unlinkStatus);
+            std::lock_guard<std::mutex> lock(sendMutex);
+            if (!SendAll(clientSock, reply.data(), reply.size())) {
+                break;
+            }
+            continue;
+        }
+
+        if (hdr.command != usbip::kCmdSubmit) {
+            break;
+        }
+
+        usbip::SubmitRequest req{};
+        req.header = hdr;
+        if (!usbip::SubmitBody::Decode(bodyBuf.data(), bodyBuf.size(), req.body)) {
+            break;
+        }
+        if (req.body.transferLength > usbip::kMaxTransferLength ||
+            (req.body.numberOfPackets != usbip::kNoIsoPackets &&
+             req.body.numberOfPackets > usbip::kMaxIsoPackets)) {
+            break;
+        }
+
+        if (req.EffectiveDirection() == usbip::kDirectionOut && req.body.transferLength > 0) {
+            req.outData.resize(req.body.transferLength);
+            if (!RecvAll(clientSock, req.outData.data(), req.outData.size())) {
+                break;
+            }
+        }
+
+        if (req.IsIsochronous()) {
+            req.isoPackets.resize(req.body.numberOfPackets);
+            std::vector<uint8_t> rawPkts(req.body.numberOfPackets * usbip::kIsoPacketSize);
+            if (!RecvAll(clientSock, rawPkts.data(), rawPkts.size())) {
+                break;
+            }
+            for (uint32_t i = 0; i < req.body.numberOfPackets; ++i) {
+                usbip::IsoPacketDescriptor::Decode(
+                    rawPkts.data() + i * usbip::kIsoPacketSize,
+                    usbip::kIsoPacketSize,
+                    req.isoPackets[i]);
+            }
+        }
+
+        const uint32_t epNum = req.EndpointNumber();
+        if (epNum == 0) {
+            const auto setup = uac1::SetupPacket::Parse(req.body.setup.data());
+            const auto ctrlRes = device_.HandleControl(
+                setup,
+                req.outData.empty() ? nullptr : req.outData.data(),
+                req.outData.size());
+
+            const uint32_t actual = (req.EffectiveDirection() == usbip::kDirectionIn)
+                ? static_cast<uint32_t>(ctrlRes.data.size())
+                : static_cast<uint32_t>(req.outData.size());
+
+            const auto reply = usbip::EncodeRetSubmit(
+                req,
+                ctrlRes.status,
+                actual,
+                ctrlRes.data.empty() ? nullptr : ctrlRes.data.data(),
+                ctrlRes.data.size(),
+                {},
+                0);
+            std::lock_guard<std::mutex> lock(sendMutex);
+            if (!SendAll(clientSock, reply.data(), reply.size())) {
+                break;
+            }
+            continue;
+        }
+
+        const uint32_t pktCount = req.IsIsochronous() ? req.body.numberOfPackets : 1u;
+        const auto deadline = timeline.Reserve(epNum, pktCount, std::chrono::steady_clock::now());
+
+        IsoWorkItem work{};
+        work.req = std::move(req);
+        work.deadline = deadline;
+
+        const bool isCapture = (work.req.EffectiveDirection() == usbip::kDirectionIn);
+        EndpointIsoWorker& targetWorker = isCapture ? captureWorker : playbackWorker;
+        if (!targetWorker.Enqueue(std::move(work))) {
+            usbip::MarkIsoPacketsError(work.req.isoPackets, usbip::kStatusPipe);
+            const auto errReply = usbip::EncodeRetSubmit(
+                work.req,
+                usbip::kStatusPipe,
+                0,
+                nullptr,
+                0,
+                work.req.isoPackets,
+                static_cast<uint32_t>(work.req.isoPackets.size()));
+            std::lock_guard<std::mutex> lock(sendMutex);
+            if (!SendAll(clientSock, errReply.data(), errReply.size())) {
+                break;
+            }
+        }
+    }
+
+    playbackWorker.Stop();
+    captureWorker.Stop();
+    timeEndPeriod(1);
+
+    attached_.store(false, std::memory_order_release);
+    device_.ResetSessionState();
+    closeClient();
+}
+
+} // namespace scammixer
