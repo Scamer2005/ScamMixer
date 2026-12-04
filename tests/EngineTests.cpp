@@ -343,11 +343,11 @@ void TestResamplerContinuousExactFrames() {
 
         for (int b = 0; b < 1500; ++b) {
             if (testDrift) {
-                const double err = (b % 300 < 150) ? 0.25 : -0.25;
+                const double err = (b < 500) ? 0.30 : ((b < 1000) ? -0.30 : 0.02);
                 r.UpdateDriftControl(err);
             } else if (srcRate == dstRate) {
-                // Normal jitter within deadband keeps matching-rate stream in clean bypass
-                r.UpdateDriftControl((b % 2 == 0) ? 0.05 : -0.05);
+                // Realistic 10ms burst sawtooth (+-30% every block) stays smoothed inside deadband
+                r.UpdateDriftControl((b % 2 == 0) ? 0.30 : -0.30);
                 SM_CHECK(r.IsBypass());
             }
 
@@ -365,7 +365,8 @@ void TestResamplerContinuousExactFrames() {
             const size_t produced = r.ProcessStereo(inBuf.data(), needIn, outBuf.data(), outBlockFrames);
             SM_CHECK(produced == outBlockFrames);
 
-            for (size_t i = 0; i < produced; ++i) {
+            // Skip initial 4-frame history warm-up
+            for (size_t i = (b == 0 ? 4 : 0); i < produced; ++i) {
                 const float curL = outBuf[i * 2];
                 if (hasPrev) {
                     const double diff = std::abs(static_cast<double>(curL - prevOutL));
@@ -379,7 +380,7 @@ void TestResamplerContinuousExactFrames() {
         }
 
         const double expectedMaxStep = 0.5 * 2.0 * kPi * freq / static_cast<double>(dstRate);
-        SM_CHECK(maxJump < expectedMaxStep * 2.2);
+        SM_CHECK(maxJump < expectedMaxStep * 1.8);
     };
 
     verifyCase(44100, 48000, 480, false);
@@ -390,9 +391,23 @@ void TestResamplerContinuousExactFrames() {
 
     MixerCore mixer;
     mixer.Configure(48000, 192);
+    mixer.SetInputEnabled(0, true);
+    mixer.SetInputGainDb(0, 0.0f);
+    mixer.SetOutputEnabled(0, true);
+    mixer.SetInputStartupPrimeFrames(576);
     mixer.PrefillOutputSilence();
     SM_CHECK(mixer.OutputAvailableFrames(0) == mixer.TargetRingBufferFillFrames());
     SM_CHECK(mixer.OutputAvailableFrames(1) == mixer.TargetRingBufferFillFrames());
+
+    // Simulate 10ms WASAPI/USB bursts (480 frames) consumed at 4ms (192 frames) with jitter:
+    // priming holds until 576 frames so input ring never underruns mid-stream.
+    std::vector<float> burst(480 * 2, 0.25f);
+    mixer.PushInputFrames(0, burst.data(), 480);
+    mixer.ProcessBlock(192);
+    SM_CHECK(mixer.InputAvailableFrames(0) == 480); // Waiting for 576 prime cushion
+    mixer.PushInputFrames(0, burst.data(), 480);
+    mixer.ProcessBlock(192);
+    SM_CHECK(mixer.InputAvailableFrames(0) == 768); // Primed and popped smoothly
 
     std::cout << "[PASS] TestResamplerContinuousExactFrames (0 missing frames, click-free bypass transitions)\n";
 }

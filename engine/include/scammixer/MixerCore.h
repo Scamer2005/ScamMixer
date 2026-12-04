@@ -40,6 +40,7 @@ public:
     void Configure(uint32_t sampleRate, uint32_t blockFrames);
     void ResetBuffers() noexcept;
     void PrefillOutputSilence() noexcept;
+    void SetInputStartupPrimeFrames(size_t primeFrames) noexcept;
 
     // Input producers call PushInputFrames from their capture threads
     size_t PushInputFrames(uint32_t inputIndex, const float* interleavedStereo, size_t frames) noexcept;
@@ -77,9 +78,12 @@ private:
     uint32_t sampleRate_{48000};
     uint32_t blockFrames_{256};
     size_t targetFillFrames_{512};
+    size_t inputPrimeFrames_{0};
 
     std::array<LockFreeRingBuffer, kTotalInputs> inputRings_;
     std::array<LockFreeRingBuffer, kTotalOutputs> outputRings_;
+    std::array<bool, kTotalInputs> inputPrimed_{};
+    std::array<uint32_t, kTotalInputs> inputPrimeWaitBlocks_{};
 
     std::array<InputControlState, kTotalInputs> inputControls_;
     std::array<OutputControlState, kTotalOutputs> outputControls_;

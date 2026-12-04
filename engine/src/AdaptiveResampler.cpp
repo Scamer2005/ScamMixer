@@ -29,32 +29,43 @@ void AdaptiveResampler::Configure(uint32_t sourceRate, uint32_t targetRate, size
 void AdaptiveResampler::Reset() noexcept {
     driftFactor_ = 1.0;
     driftIntegral_ = 0.0;
+    smoothedFillError_ = 0.0;
     phase_ = 0.0;
     std::memset(histL_, 0, sizeof(histL_));
     std::memset(histR_, 0, sizeof(histR_));
 }
 
 void AdaptiveResampler::UpdateDriftControl(double fillRatioError) noexcept {
-    // Small deadband at matching sample rates preserves bit-exact passthrough
-    // during normal 10ms USB / WASAPI burst jitter while still absorbing quartz drift.
-    if (srcRate_ == dstRate_ && std::abs(fillRatioError) < 0.08 && std::abs(driftFactor_ - 1.0) < 1.0e-4) {
+    // Low-pass filter fill error so periodic 10ms WASAPI / USB burst sawtooth averages out,
+    // leaving only genuine oscillator clock drift between audio endpoints.
+    const double clampedError = std::clamp(fillRatioError, -0.5, 0.5);
+    smoothedFillError_ += 0.04 * (clampedError - smoothedFillError_);
+
+    if (srcRate_ == dstRate_ && std::abs(smoothedFillError_) < 0.12 && std::abs(driftFactor_ - 1.0) < 1.0e-4) {
         driftIntegral_ *= 0.9;
-        driftFactor_ = 1.0;
+        if (std::abs(phase_) < 2.0e-3) {
+            driftFactor_ = 1.0;
+            phase_ = 0.0;
+        } else {
+            // Gently steer fractional phase toward 0/1 before snapping back into bit-exact bypass
+            driftFactor_ = (phase_ > 0.0 && phase_ < 0.5) ? 0.9998 : 1.0002;
+        }
         return;
     }
 
     // PI controller keeps ringbuffer near target fill without audible pitch wobble.
     // fillRatioError > 0 means buffer is fuller than target -> consume slightly faster (increase step).
-    const double clampedError = std::clamp(fillRatioError, -0.5, 0.5);
     constexpr double kKp = 0.0008;
     constexpr double kKi = 0.00002;
-    driftIntegral_ = std::clamp(driftIntegral_ + clampedError, -10.0, 10.0);
-    const double delta = kKp * clampedError + kKi * driftIntegral_;
+    driftIntegral_ = std::clamp(driftIntegral_ + smoothedFillError_, -10.0, 10.0);
+    const double delta = kKp * smoothedFillError_ + kKi * driftIntegral_;
     driftFactor_ = std::clamp(1.0 + delta, 0.9975, 1.0025);
 }
 
 bool AdaptiveResampler::IsBypass() const noexcept {
-    return (srcRate_ == dstRate_) && (std::abs(driftFactor_ - 1.0) < 1.0e-6);
+    return (srcRate_ == dstRate_) &&
+           (std::abs(driftFactor_ - 1.0) < 1.0e-6) &&
+           (std::abs(phase_) < 2.0e-3);
 }
 
 size_t AdaptiveResampler::RequiredInputFrames(size_t outputFrames) const noexcept {
@@ -82,31 +93,6 @@ size_t AdaptiveResampler::ProcessStereo(
         return 0;
     }
 
-    if (IsBypass()) {
-        const size_t copyFrames = std::min(inFrames, maxOutputFrames);
-        std::memcpy(outStereo, inStereo, copyFrames * 2 * sizeof(float));
-        // Keep cubic history warm so transitioning out of bypass never clicks
-        if (copyFrames >= 4) {
-            const size_t base = copyFrames - 4;
-            for (size_t i = 0; i < 4; ++i) {
-                histL_[i] = inStereo[(base + i) * 2];
-                histR_[i] = inStereo[(base + i) * 2 + 1];
-            }
-        } else {
-            const size_t shift = 4 - copyFrames;
-            for (size_t i = 0; i < shift; ++i) {
-                histL_[i] = histL_[i + copyFrames];
-                histR_[i] = histR_[i + copyFrames];
-            }
-            for (size_t i = 0; i < copyFrames; ++i) {
-                histL_[shift + i] = inStereo[i * 2];
-                histR_[shift + i] = inStereo[i * 2 + 1];
-            }
-        }
-        phase_ = 0.0;
-        return copyFrames;
-    }
-
     // Clamp to pre-allocated capacity to guarantee zero heap allocation on audio thread
     const size_t maxWorkFrames = (workBuffer_.size() / 2) - 4;
     const size_t frames = std::min(inFrames, maxWorkFrames);
@@ -119,6 +105,19 @@ size_t AdaptiveResampler::ProcessStereo(
         workBuffer_[i * 2 + 1] = histR_[i];
     }
     std::memcpy(workBuffer_.data() + 8, inStereo, frames * 2 * sizeof(float));
+
+    if (IsBypass()) {
+        // Keep exact 2-sample group delay alignment with cubic mode so bypass <-> active never repeats/skips samples.
+        const size_t copyFrames = std::min(frames, maxOutputFrames);
+        std::memcpy(outStereo, workBuffer_.data() + 4, copyFrames * 2 * sizeof(float));
+        phase_ = 0.0;
+        for (size_t i = 0; i < 4; ++i) {
+            const size_t srcIdx = frames + i;
+            histL_[i] = workBuffer_[srcIdx * 2];
+            histR_[i] = workBuffer_[srcIdx * 2 + 1];
+        }
+        return copyFrames;
+    }
 
     const double step = baseRatio_ * driftFactor_;
     size_t outCount = 0;

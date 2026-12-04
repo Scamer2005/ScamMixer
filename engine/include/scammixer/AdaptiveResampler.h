@@ -37,6 +37,7 @@ private:
     double baseRatio_{1.0};      // srcRate / dstRate
     double driftFactor_{1.0};
     double driftIntegral_{0.0};
+    double smoothedFillError_{0.0};
     double phase_{0.0};
 
     // 4-frame history for cubic Hermite interpolation across block boundaries

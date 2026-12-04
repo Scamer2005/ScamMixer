@@ -56,6 +56,8 @@ void MixerCore::Configure(uint32_t sampleRate, uint32_t blockFrames) {
         }
     }
 
+    inputPrimed_.fill(false);
+    inputPrimeWaitBlocks_.fill(0);
     telemetry_.xrunCount.store(0, std::memory_order_relaxed);
 }
 
@@ -66,6 +68,14 @@ void MixerCore::ResetBuffers() noexcept {
     for (auto& ring : outputRings_) {
         ring.Reset();
     }
+    inputPrimed_.fill(false);
+    inputPrimeWaitBlocks_.fill(0);
+}
+
+void MixerCore::SetInputStartupPrimeFrames(size_t primeFrames) noexcept {
+    inputPrimeFrames_ = primeFrames;
+    inputPrimed_.fill(false);
+    inputPrimeWaitBlocks_.fill(0);
 }
 
 void MixerCore::PrefillOutputSilence() noexcept {
@@ -202,6 +212,8 @@ void MixerCore::ProcessBlock(size_t frames) noexcept {
 
         if (!enabled) {
             inputRings_[i].Discard(inputRings_[i].AvailableReadFrames());
+            inputPrimed_[i] = false;
+            inputPrimeWaitBlocks_[i] = 0;
             telemetry_.inputMeters[i] = dsp::MeterStats{};
             inputSmoothers_[i].SetTarget(0.0f);
             for (uint32_t o = 0; o < kTotalOutputs; ++o) {
@@ -212,15 +224,36 @@ void MixerCore::ProcessBlock(size_t frames) noexcept {
 
         // Prevent runaway ringbuffer latency buildup only when truly drifting (> ~70ms),
         // never dropping normal 2-3 USB URB startup bursts (~30ms).
-        const size_t avail = inputRings_[i].AvailableReadFrames();
+        size_t avail = inputRings_[i].AvailableReadFrames();
         const size_t maxAllowedFill = std::max<size_t>(
             targetFillFrames_ * 4,
             (static_cast<size_t>(sampleRate_) * 70) / 1000);
         if (avail > maxAllowedFill) {
             inputRings_[i].Discard(avail - targetFillFrames_);
+            avail = inputRings_[i].AvailableReadFrames();
         }
 
-        const size_t popped = inputRings_[i].Pop(channelScratch_.data(), nFrames);
+        size_t popped = 0;
+        if (inputPrimeFrames_ > 0 && !inputPrimed_[i]) {
+            if (avail == 0) {
+                inputPrimeWaitBlocks_[i] = 0;
+            } else if (avail >= inputPrimeFrames_ || inputPrimeWaitBlocks_[i] >= 3) {
+                inputPrimed_[i] = true;
+                inputPrimeWaitBlocks_[i] = 0;
+            } else {
+                ++inputPrimeWaitBlocks_[i];
+            }
+        }
+
+        if (inputPrimeFrames_ == 0 || inputPrimed_[i]) {
+            popped = inputRings_[i].Pop(channelScratch_.data(), nFrames);
+            if (popped < nFrames) {
+                // Stream stalled/ended; re-arm startup jitter cushion for next burst
+                inputPrimed_[i] = false;
+                inputPrimeWaitBlocks_[i] = 0;
+            }
+        }
+
         if (popped < nFrames) {
             std::memset(
                 channelScratch_.data() + popped * kStereoChannels,

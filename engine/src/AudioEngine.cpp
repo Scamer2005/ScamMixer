@@ -75,6 +75,8 @@ bool AudioEngine::Start(const SmEngineConfig& config) {
     if (deviceManager_.GetDevicesSnapshot().empty()) {
         deviceManager_.Refresh();
     }
+    mixer_.SetInputStartupPrimeFrames(
+        std::max<size_t>(static_cast<size_t>(blockFrames) * 2, (static_cast<size_t>(config_.sampleRate) * 12) / 1000));
     mixer_.PrefillOutputSilence();
     OpenConfiguredStreams();
 

@@ -217,8 +217,12 @@ bool WasapiEndpointStream::Open(const EndpointOpenParams& params, MixerCore* mix
         initialized = SUCCEEDED(hr);
     }
 
-    if (!initialized && params_.mode == AudioBackendMode::WasapiShared && !params_.isLoopbackCapture) {
-        // Attempt low-latency IAudioClient3 shared stream first
+    if (!initialized &&
+        params_.mode == AudioBackendMode::WasapiShared &&
+        !params_.isLoopbackCapture &&
+        params_.targetBufferFrames <= 128) {
+        // UltraLow preset attempts IAudioClient3 low-period shared streaming;
+        // standard Low/Balanced/Stable presets use double-buffered 20ms Shared mode for glitch-free audiodg timing.
         IAudioClient3* client3 = nullptr;
         if (SUCCEEDED(audioClient->QueryInterface(__uuidof(IAudioClient3), reinterpret_cast<void**>(&client3))) && client3) {
             UINT32 defaultPeriod = 0, fundamentalPeriod = 0, minPeriod = 0, maxPeriod = 0;

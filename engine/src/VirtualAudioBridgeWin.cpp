@@ -267,19 +267,43 @@ uint32_t ProcessPlaybackPackets(uac1::Uac1Device& device, usbip::SubmitRequest& 
     }
 
     uint32_t totalActual = 0;
-    for (auto& pkt : req.isoPackets) {
-        const size_t off = pkt.offset;
-        const size_t len = pkt.length;
-        if (off <= req.outData.size() && len > 0) {
-            const size_t avail = std::min<size_t>(len, req.outData.size() - off);
-            const size_t written = device.WritePlaybackPcm(req.outData.data() + off, avail);
-            pkt.actualLength = static_cast<uint32_t>(written);
-            pkt.status = usbip::kStatusOk;
-            totalActual += pkt.actualLength;
-        } else {
-            pkt.actualLength = 0;
-            pkt.status = usbip::kStatusOk;
+    const size_t pktCount = req.isoPackets.size();
+    size_t i = 0;
+    while (i < pktCount) {
+        auto& firstPkt = req.isoPackets[i];
+        const size_t spanStart = firstPkt.offset;
+        if (spanStart > req.outData.size() || firstPkt.length == 0) {
+            firstPkt.actualLength = 0;
+            firstPkt.status = usbip::kStatusOk;
+            ++i;
+            continue;
         }
+
+        size_t spanEnd = std::min<size_t>(spanStart + firstPkt.length, req.outData.size());
+        size_t j = i + 1;
+        while (j < pktCount) {
+            const auto& nextPkt = req.isoPackets[j];
+            if (nextPkt.length > 0 &&
+                nextPkt.offset == spanEnd &&
+                spanEnd + nextPkt.length <= req.outData.size()) {
+                spanEnd += nextPkt.length;
+                ++j;
+            } else {
+                break;
+            }
+        }
+
+        const size_t spanBytes = spanEnd - spanStart;
+        size_t remaining = device.WritePlaybackPcm(req.outData.data() + spanStart, spanBytes);
+        for (size_t k = i; k < j; ++k) {
+            const size_t want = std::min<size_t>(req.isoPackets[k].length, req.outData.size() - req.isoPackets[k].offset);
+            const size_t written = std::min(want, remaining);
+            req.isoPackets[k].actualLength = static_cast<uint32_t>(written);
+            req.isoPackets[k].status = usbip::kStatusOk;
+            totalActual += req.isoPackets[k].actualLength;
+            remaining -= written;
+        }
+        i = j;
     }
     return totalActual;
 }
