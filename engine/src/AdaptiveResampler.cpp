@@ -68,6 +68,27 @@ bool AdaptiveResampler::IsBypass() const noexcept {
            (std::abs(phase_) < 2.0e-3);
 }
 
+bool AdaptiveResampler::IsHistorySilent() const noexcept {
+    return histL_[0] == 0.0f && histL_[1] == 0.0f && histL_[2] == 0.0f && histL_[3] == 0.0f &&
+           histR_[0] == 0.0f && histR_[1] == 0.0f && histR_[2] == 0.0f && histR_[3] == 0.0f;
+}
+
+void AdaptiveResampler::AdvanceSilent(size_t frames) noexcept {
+    if (frames >= 4) {
+        std::memset(histL_, 0, sizeof(histL_));
+        std::memset(histR_, 0, sizeof(histR_));
+    } else if (frames > 0) {
+        for (size_t i = 0; i < 4; ++i) {
+            const size_t srcIdx = frames + i;
+            histL_[i] = (srcIdx < 4) ? histL_[srcIdx] : 0.0f;
+            histR_[i] = (srcIdx < 4) ? histR_[srcIdx] : 0.0f;
+        }
+    }
+    if (IsBypass()) {
+        phase_ = 0.0;
+    }
+}
+
 size_t AdaptiveResampler::RequiredInputFrames(size_t outputFrames) const noexcept {
     if (outputFrames == 0) {
         return 0;
@@ -100,24 +121,51 @@ size_t AdaptiveResampler::ProcessStereo(
         return 0;
     }
 
+    if (IsBypass()) {
+        // Direct bypass: keep exact 2-sample group delay alignment with cubic mode
+        // without copying input through intermediate workBuffer_.
+        const size_t copyFrames = std::min(frames, maxOutputFrames);
+        outStereo[0] = histL_[2];
+        outStereo[1] = histR_[2];
+        if (copyFrames >= 2) {
+            outStereo[2] = histL_[3];
+            outStereo[3] = histR_[3];
+            if (copyFrames > 2) {
+                std::memcpy(outStereo + 4, inStereo, (copyFrames - 2) * 2 * sizeof(float));
+            }
+        }
+        phase_ = 0.0;
+        if (frames >= 4) {
+            const float* tail = inStereo + (frames - 4) * 2;
+            histL_[0] = tail[0];
+            histR_[0] = tail[1];
+            histL_[1] = tail[2];
+            histR_[1] = tail[3];
+            histL_[2] = tail[4];
+            histR_[2] = tail[5];
+            histL_[3] = tail[6];
+            histR_[3] = tail[7];
+        } else {
+            for (size_t i = 0; i < 4; ++i) {
+                const size_t srcIdx = frames + i;
+                if (srcIdx < 4) {
+                    histL_[i] = histL_[srcIdx];
+                    histR_[i] = histR_[srcIdx];
+                } else {
+                    const size_t inIdx = srcIdx - 4;
+                    histL_[i] = inStereo[inIdx * 2];
+                    histR_[i] = inStereo[inIdx * 2 + 1];
+                }
+            }
+        }
+        return copyFrames;
+    }
+
     for (size_t i = 0; i < 4; ++i) {
         workBuffer_[i * 2] = histL_[i];
         workBuffer_[i * 2 + 1] = histR_[i];
     }
     std::memcpy(workBuffer_.data() + 8, inStereo, frames * 2 * sizeof(float));
-
-    if (IsBypass()) {
-        // Keep exact 2-sample group delay alignment with cubic mode so bypass <-> active never repeats/skips samples.
-        const size_t copyFrames = std::min(frames, maxOutputFrames);
-        std::memcpy(outStereo, workBuffer_.data() + 4, copyFrames * 2 * sizeof(float));
-        phase_ = 0.0;
-        for (size_t i = 0; i < 4; ++i) {
-            const size_t srcIdx = frames + i;
-            histL_[i] = workBuffer_[srcIdx * 2];
-            histR_[i] = workBuffer_[srcIdx * 2 + 1];
-        }
-        return copyFrames;
-    }
 
     const double step = baseRatio_ * driftFactor_;
     size_t outCount = 0;

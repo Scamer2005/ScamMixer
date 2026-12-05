@@ -70,6 +70,8 @@ private:
     std::condition_variable watchdogCv_;
     std::thread mixerThread_;
     std::thread watchdogThread_;
+    SmTelemetrySnapshot lastPublishedSnap_{};
+    bool hasPublishedSnap_{false};
 };
 
 } // namespace scammixer

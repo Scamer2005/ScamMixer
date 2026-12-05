@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Media.Animation;
 
 namespace ScamMixer.App;
 
@@ -9,6 +10,9 @@ public partial class App : System.Windows.Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        Timeline.DesiredFrameRateProperty.OverrideMetadata(
+            typeof(Timeline),
+            new FrameworkPropertyMetadata { DefaultValue = 30 });
 
         _singleInstanceMutex = new Mutex(true, @"Local\ScamMixerSingleInstanceMutex", out bool createdNew);
         if (!createdNew)

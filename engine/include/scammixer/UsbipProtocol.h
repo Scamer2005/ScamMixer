@@ -4,7 +4,6 @@
 #include <chrono>
 #include <cstdint>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace scammixer::usbip {
@@ -120,6 +119,15 @@ struct ExportedDeviceInfo {
 
 std::vector<uint8_t> EncodeDevlistReply(const std::vector<ExportedDeviceInfo>& devices);
 std::vector<uint8_t> EncodeImportReply(uint32_t status, const ExportedDeviceInfo* device);
+void EncodeRetSubmitInto(
+    std::vector<uint8_t>& outFrame,
+    const SubmitRequest& req,
+    int32_t status,
+    uint32_t actualLength,
+    const uint8_t* inData,
+    size_t inLen,
+    const std::vector<IsoPacketDescriptor>& packets,
+    uint32_t errorCount);
 std::vector<uint8_t> EncodeRetSubmit(
     const SubmitRequest& req,
     int32_t status,
@@ -141,10 +149,10 @@ public:
     using TimePoint = std::chrono::steady_clock::time_point;
 
     TimePoint Reserve(uint32_t endpoint, uint32_t packets, TimePoint now) noexcept;
-    void Reset() noexcept { nextDeadline_.clear(); }
+    void Reset() noexcept { nextDeadline_.fill(TimePoint{}); }
 
 private:
-    std::unordered_map<uint32_t, TimePoint> nextDeadline_;
+    std::array<TimePoint, 16> nextDeadline_{};
 };
 
 } // namespace scammixer::usbip

@@ -37,6 +37,10 @@ void DecodePcmToFloat(
         return;
     }
     if (!isFloat && bitsPerSample == 16) {
+        if ((reinterpret_cast<uintptr_t>(src) & 1u) == 0u) {
+            dsp::DecodeInt16ToFloat(reinterpret_cast<const int16_t*>(src), dst, samples, 1.0f);
+            return;
+        }
         const auto* p = reinterpret_cast<const int16_t*>(src);
         constexpr float scale = 1.0f / 32768.0f;
         for (size_t i = 0; i < samples; ++i) {
@@ -76,6 +80,10 @@ void EncodeFloatToPcm(
         return;
     }
     if (!isFloat && bitsPerSample == 16) {
+        if ((reinterpret_cast<uintptr_t>(dst) & 1u) == 0u) {
+            dsp::EncodeFloatToInt16(src, reinterpret_cast<int16_t*>(dst), samples, 1.0f);
+            return;
+        }
         auto* p = reinterpret_cast<int16_t*>(dst);
         for (size_t i = 0; i < samples; ++i) {
             const float s = std::clamp(src[i], -1.0f, 1.0f);
@@ -444,6 +452,7 @@ bool WasapiEndpointStream::NeedsReconnect() const noexcept {
 }
 
 void WasapiEndpointStream::WorkerLoop() {
+    dsp::EnableAudioThreadDenormalFlush();
     const HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     DWORD taskIndex = 0;
     HANDLE hMmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
@@ -496,9 +505,8 @@ void WasapiEndpointStream::WorkerLoop() {
                 }
 
                 const size_t safeFrames = std::min<size_t>(framesAvailable, stereoScratch_.size() / 2);
-                if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || pData == nullptr) {
-                    std::memset(stereoScratch_.data(), 0, safeFrames * 2 * sizeof(float));
-                } else {
+                const bool isSilentPacket = ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || pData == nullptr);
+                if (!isSilentPacket) {
                     DecodePcmToFloat(
                         pData,
                         convertScratch_.data(),
@@ -520,9 +528,21 @@ void WasapiEndpointStream::WorkerLoop() {
                 resampler_.UpdateDriftControl((currFill - targetFill) / std::max(targetFill, 1.0));
 
                 const size_t maxOut = resampledScratch_.size() / 2;
-                const size_t outFrames = resampler_.ProcessStereo(
-                    stereoScratch_.data(), safeFrames, resampledScratch_.data(), maxOut);
-                mixer_->PushInputFrames(params_.channelSlot, resampledScratch_.data(), outFrames);
+                if (isSilentPacket &&
+                    safeFrames <= maxOut &&
+                    resampler_.IsBypass() &&
+                    resampler_.IsHistorySilent()) {
+                    resampler_.AdvanceSilent(safeFrames);
+                    std::memset(resampledScratch_.data(), 0, safeFrames * 2 * sizeof(float));
+                    mixer_->PushInputFrames(params_.channelSlot, resampledScratch_.data(), safeFrames);
+                } else {
+                    if (isSilentPacket) {
+                        std::memset(stereoScratch_.data(), 0, safeFrames * 2 * sizeof(float));
+                    }
+                    const size_t outFrames = resampler_.ProcessStereo(
+                        stereoScratch_.data(), safeFrames, resampledScratch_.data(), maxOut);
+                    mixer_->PushInputFrames(params_.channelSlot, resampledScratch_.data(), outFrames);
+                }
 
                 hr = capClient->GetNextPacketSize(&packetFrames);
             }
@@ -570,24 +590,32 @@ void WasapiEndpointStream::WorkerLoop() {
                 // PopOutputFrames zero-fills any underrun tail up to neededIn, keeping timeline continuous.
                 mixer_->PopOutputFrames(params_.channelSlot, stereoScratch_.data(), neededIn);
 
-                const size_t produced = resampler_.ProcessStereo(
-                    stereoScratch_.data(), neededIn, resampledScratch_.data(), framesToWrite);
-                dsp::ConvertFromStereoFloat(
-                    resampledScratch_.data(), convertScratch_.data(), deviceChannels_, produced);
-                if (produced < framesToWrite) {
-                    std::memset(
-                        convertScratch_.data() + produced * deviceChannels_,
-                        0,
-                        (framesToWrite - produced) * deviceChannels_ * sizeof(float));
-                }
+                if (neededIn == framesToWrite &&
+                    resampler_.IsBypass() &&
+                    resampler_.IsHistorySilent() &&
+                    dsp::IsBufferSilent(stereoScratch_.data(), neededIn * 2)) {
+                    resampler_.AdvanceSilent(neededIn);
+                    renClient->ReleaseBuffer(framesToWrite, AUDCLNT_BUFFERFLAGS_SILENT);
+                } else {
+                    const size_t produced = resampler_.ProcessStereo(
+                        stereoScratch_.data(), neededIn, resampledScratch_.data(), framesToWrite);
+                    dsp::ConvertFromStereoFloat(
+                        resampledScratch_.data(), convertScratch_.data(), deviceChannels_, produced);
+                    if (produced < framesToWrite) {
+                        std::memset(
+                            convertScratch_.data() + produced * deviceChannels_,
+                            0,
+                            (framesToWrite - produced) * deviceChannels_ * sizeof(float));
+                    }
 
-                EncodeFloatToPcm(
-                    convertScratch_.data(),
-                    pData,
-                    static_cast<size_t>(framesToWrite) * deviceChannels_,
-                    bitsPerSample_,
-                    isFloat_);
-                renClient->ReleaseBuffer(framesToWrite, 0);
+                    EncodeFloatToPcm(
+                        convertScratch_.data(),
+                        pData,
+                        static_cast<size_t>(framesToWrite) * deviceChannels_,
+                        bitsPerSample_,
+                        isFloat_);
+                    renClient->ReleaseBuffer(framesToWrite, 0);
+                }
             }
         }
     }

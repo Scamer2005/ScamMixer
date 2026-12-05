@@ -4,64 +4,85 @@ using System.Runtime.InteropServices;
 
 namespace ScamMixer.App.Interop;
 
-public sealed class TelemetryReader : IDisposable
+public sealed unsafe class TelemetryReader : IDisposable
 {
     private const string ShmName = @"Local\ScamMixerTelemetry_v1";
     private MemoryMappedFile? _mmf;
     private MemoryMappedViewAccessor? _accessor;
-    private readonly int _structSize = Marshal.SizeOf<EngineNative.SmTelemetrySnapshot>();
-    private readonly byte[] _rawBuffer;
+    private byte* _viewPtr;
+    private bool _pointerAcquired;
+    private ulong _lastSequence = ulong.MaxValue;
+    private readonly int _structSize = Marshal.SizeOf<EngineNative.SmTelemetrySnapshotRaw>();
 
-    public TelemetryReader()
+    public bool TryRead(nint engineHandle, out EngineNative.SmTelemetrySnapshotRaw snapshot)
     {
-        _rawBuffer = new byte[_structSize];
-    }
-
-    public bool TryRead(nint engineHandle, out EngineNative.SmTelemetrySnapshot snapshot)
-    {
-        if (TryReadFromShm(out snapshot))
+        if (TryReadFromShm(out snapshot, out bool sequenceMatchedCached))
         {
             return true;
         }
-        if (engineHandle != nint.Zero && EngineNative.SmEngine_ReadTelemetry(engineHandle, out snapshot) != 0)
+        if (sequenceMatchedCached)
         {
+            return false;
+        }
+        if (engineHandle != nint.Zero && EngineNative.SmEngine_ReadTelemetryRaw(engineHandle, out snapshot) != 0)
+        {
+            if (snapshot.Sequence == _lastSequence)
+            {
+                return false;
+            }
+            _lastSequence = snapshot.Sequence;
             return true;
         }
         snapshot = default;
         return false;
     }
 
-    private bool TryReadFromShm(out EngineNative.SmTelemetrySnapshot snapshot)
+    private bool TryReadFromShm(out EngineNative.SmTelemetrySnapshotRaw snapshot, out bool sequenceMatchedCached)
     {
         snapshot = default;
+        sequenceMatchedCached = false;
         try
         {
             if (_accessor is null)
             {
                 _mmf = MemoryMappedFile.OpenExisting(ShmName, MemoryMappedFileRights.Read);
                 _accessor = _mmf.CreateViewAccessor(0, _structSize, MemoryMappedFileAccess.Read);
+                byte* ptr = null;
+                _accessor.SafeMemoryMappedViewHandle.AcquirePointer(ref ptr);
+                _pointerAcquired = true;
+                _viewPtr = ptr + _accessor.PointerOffset;
+            }
+
+            var src = (EngineNative.SmTelemetrySnapshotRaw*)_viewPtr;
+            if (src is null)
+            {
+                return false;
             }
 
             for (int attempt = 0; attempt < 5; attempt++)
             {
-                ulong seq1 = _accessor.ReadUInt64(8); // offsetof(SmTelemetrySnapshot, sequence)
-                if ((seq1 & 1UL) != 0) continue;
+                ulong seq1 = Volatile.Read(ref src->Sequence);
+                if ((seq1 & 1UL) != 0)
+                {
+                    continue;
+                }
+                if (seq1 == _lastSequence)
+                {
+                    sequenceMatchedCached = true;
+                    return false;
+                }
 
-                _accessor.ReadArray(0, _rawBuffer, 0, _structSize);
+                snapshot = *src;
                 Thread.MemoryBarrier();
-                ulong seq2 = _accessor.ReadUInt64(8);
+                ulong seq2 = Volatile.Read(ref src->Sequence);
                 if (seq1 == seq2)
                 {
-                    GCHandle handle = GCHandle.Alloc(_rawBuffer, GCHandleType.Pinned);
-                    try
+                    if (snapshot.Version != 1)
                     {
-                        snapshot = Marshal.PtrToStructure<EngineNative.SmTelemetrySnapshot>(handle.AddrOfPinnedObject());
-                        return snapshot.Version == 1;
+                        return false;
                     }
-                    finally
-                    {
-                        handle.Free();
-                    }
+                    _lastSequence = seq1;
+                    return true;
                 }
             }
         }
@@ -78,6 +99,12 @@ public sealed class TelemetryReader : IDisposable
 
     private void DisposeShm()
     {
+        if (_pointerAcquired && _accessor is not null)
+        {
+            _accessor.SafeMemoryMappedViewHandle.ReleasePointer();
+            _pointerAcquired = false;
+        }
+        _viewPtr = null;
         _accessor?.Dispose();
         _accessor = null;
         _mmf?.Dispose();

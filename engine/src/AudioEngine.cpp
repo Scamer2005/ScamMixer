@@ -81,6 +81,7 @@ bool AudioEngine::Start(const SmEngineConfig& config) {
     OpenConfiguredStreams();
 
     running_.store(true, std::memory_order_release);
+    hasPublishedSnap_ = false;
     mixerThread_ = std::thread(&AudioEngine::MixerThreadLoop, this);
     watchdogThread_ = std::thread(&AudioEngine::WatchdogThreadLoop, this);
     return true;
@@ -99,6 +100,7 @@ void AudioEngine::Stop() {
         watchdogThread_.join();
     }
     CloseAllStreams();
+    hasPublishedSnap_ = false;
     PublishTelemetry(0.0);
 }
 
@@ -307,6 +309,7 @@ bool AudioEngine::ReadTelemetry(SmTelemetrySnapshot& outSnapshot) const noexcept
 }
 
 void AudioEngine::MixerThreadLoop() {
+    dsp::EnableAudioThreadDenormalFlush();
     timeBeginPeriod(1);
 
     DWORD taskIdx = 0;
@@ -323,34 +326,42 @@ void AudioEngine::MixerThreadLoop() {
 
     LARGE_INTEGER freq{};
     QueryPerformanceFrequency(&freq);
-    LARGE_INTEGER tStart{}, tEnd{};
+    const double qpcFreq = static_cast<double>(freq.QuadPart);
 
     const uint32_t blockFrames = mixer_.BlockFrames();
     const uint32_t rate = mixer_.SampleRate();
     const double periodSeconds = static_cast<double>(blockFrames) / static_cast<double>(rate);
-    const auto periodNs = std::chrono::nanoseconds(std::max<long long>(
-        100000,
-        std::llround(1000000000.0 * static_cast<double>(blockFrames) / static_cast<double>(rate))));
+    const LONGLONG periodTicks = std::max<LONGLONG>(
+        1,
+        static_cast<LONGLONG>(std::llround(qpcFreq * periodSeconds)));
 
-    auto nextTick = std::chrono::steady_clock::now() + periodNs;
+    LARGE_INTEGER tStart{}, tEnd{};
+    QueryPerformanceCounter(&tStart);
+    LONGLONG nextTick = tStart.QuadPart + periodTicks;
 
     double smoothedCpu = 0.0;
     uint32_t telemetryCounter = 0;
+    const uint32_t telemetryDivider = std::max<uint32_t>(
+        1,
+        static_cast<uint32_t>(std::lround((1.0 / 30.0) / periodSeconds)));
 
     while (running_.load(std::memory_order_acquire)) {
-        const auto nowBeforeWait = std::chrono::steady_clock::now();
-        if (nowBeforeWait < nextTick) {
-            const auto remainingNs = std::chrono::duration_cast<std::chrono::nanoseconds>(nextTick - nowBeforeWait).count();
+        QueryPerformanceCounter(&tStart);
+        const LONGLONG remainingTicks = nextTick - tStart.QuadPart;
+        if (remainingTicks > 0) {
+            const LONGLONG remaining100Ns = std::max<LONGLONG>(
+                1,
+                static_cast<LONGLONG>((static_cast<double>(remainingTicks) * 10000000.0) / qpcFreq));
             if (hTimer) {
                 LARGE_INTEGER due{};
-                due.QuadPart = -std::max<LONGLONG>(1, static_cast<LONGLONG>(remainingNs / 100));
+                due.QuadPart = -remaining100Ns;
                 if (SetWaitableTimer(hTimer, &due, 0, nullptr, nullptr, FALSE)) {
                     WaitForSingleObject(hTimer, 50);
                 } else {
-                    std::this_thread::sleep_until(nextTick);
+                    std::this_thread::sleep_for(std::chrono::nanoseconds(remaining100Ns * 100));
                 }
             } else {
-                std::this_thread::sleep_until(nextTick);
+                std::this_thread::sleep_for(std::chrono::nanoseconds(remaining100Ns * 100));
             }
         }
 
@@ -362,19 +373,17 @@ void AudioEngine::MixerThreadLoop() {
         mixer_.ProcessBlock(blockFrames);
         QueryPerformanceCounter(&tEnd);
 
-        nextTick += periodNs;
-        const auto afterWork = std::chrono::steady_clock::now();
-        if (afterWork - nextTick > periodNs * 4) {
-            nextTick = afterWork + periodNs;
+        nextTick += periodTicks;
+        if (tEnd.QuadPart - nextTick > periodTicks * 4) {
+            nextTick = tEnd.QuadPart + periodTicks;
         }
 
-        const double execSec = static_cast<double>(tEnd.QuadPart - tStart.QuadPart) / static_cast<double>(freq.QuadPart);
+        const double execSec = static_cast<double>(tEnd.QuadPart - tStart.QuadPart) / qpcFreq;
         const double instantCpu = (execSec / periodSeconds) * 100.0;
         smoothedCpu = smoothedCpu * 0.9 + instantCpu * 0.1;
 
-        // Publish shared-memory telemetry at ~60 Hz
-        ++telemetryCounter;
-        if (telemetryCounter * periodSeconds >= (1.0 / 60.0)) {
+        // Publish shared-memory telemetry at ~30 Hz (matches UI meter cadence)
+        if (++telemetryCounter >= telemetryDivider) {
             telemetryCounter = 0;
             PublishTelemetry(smoothedCpu);
         }
@@ -494,7 +503,38 @@ void AudioEngine::PublishTelemetry(double cpuLoadPercent) noexcept {
         }
     }
 
+    if (hasPublishedSnap_ &&
+        snap.engineRunning == lastPublishedSnap_.engineRunning &&
+        snap.masterSampleRate == lastPublishedSnap_.masterSampleRate &&
+        snap.configuredBufferFrames == lastPublishedSnap_.configuredBufferFrames &&
+        snap.latencyPreset == lastPublishedSnap_.latencyPreset &&
+        snap.xrunCount == lastPublishedSnap_.xrunCount) {
+        bool idleUnchanged = true;
+        auto checkCh = [&](const SmChannelTelemetry& cur, const SmChannelTelemetry& prev) {
+            if (cur.peakLeft > 0.0f || cur.peakRight > 0.0f || cur.clipped != 0 ||
+                prev.peakLeft > 0.0f || prev.peakRight > 0.0f || prev.clipped != 0 ||
+                cur.connectionState != prev.connectionState ||
+                cur.actualSampleRate != prev.actualSampleRate ||
+                cur.actualChannels != prev.actualChannels ||
+                cur.bufferFrames != prev.bufferFrames ||
+                cur.backendMode != prev.backendMode) {
+                idleUnchanged = false;
+            }
+        };
+        for (uint32_t i = 0; i < kTotalInputs && idleUnchanged; ++i) {
+            checkCh(snap.inputs[i], lastPublishedSnap_.inputs[i]);
+        }
+        for (uint32_t o = 0; o < kTotalOutputs && idleUnchanged; ++o) {
+            checkCh(snap.outputs[o], lastPublishedSnap_.outputs[o]);
+        }
+        if (idleUnchanged) {
+            return;
+        }
+    }
+
     telemetryPub_.Publish(snap);
+    lastPublishedSnap_ = snap;
+    hasPublishedSnap_ = true;
 }
 
 } // namespace scammixer

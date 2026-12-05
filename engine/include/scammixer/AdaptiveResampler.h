@@ -19,6 +19,8 @@ public:
     void UpdateDriftControl(double fillRatioError) noexcept;
 
     [[nodiscard]] bool IsBypass() const noexcept;
+    [[nodiscard]] bool IsHistorySilent() const noexcept;
+    void AdvanceSilent(size_t frames) noexcept;
     [[nodiscard]] size_t RequiredInputFrames(size_t outputFrames) const noexcept;
 
     // Resamples interleaved stereo float input into interleaved stereo float output.

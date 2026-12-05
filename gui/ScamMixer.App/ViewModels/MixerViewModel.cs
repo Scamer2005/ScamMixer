@@ -12,6 +12,15 @@ public abstract class ObservableObject : INotifyPropertyChanged
 {
     public event PropertyChangedEventHandler? PropertyChanged;
 
+    protected bool SetProperty<T>(ref T field, T value, PropertyChangedEventArgs cachedArgs)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value))
+            return false;
+        field = value;
+        PropertyChanged?.Invoke(this, cachedArgs);
+        return true;
+    }
+
     protected bool SetProperty<T>(ref T field, T value, [CallerMemberName] string? name = null)
     {
         if (EqualityComparer<T>.Default.Equals(field, value))
@@ -21,10 +30,34 @@ public abstract class ObservableObject : INotifyPropertyChanged
         return true;
     }
 
+    protected void OnPropertyChanged(PropertyChangedEventArgs cachedArgs)
+    {
+        PropertyChanged?.Invoke(this, cachedArgs);
+    }
+
     protected void OnPropertyChanged([CallerMemberName] string? name = null)
     {
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
     }
+}
+
+internal static class CachedPropArgs
+{
+    public static readonly PropertyChangedEventArgs PeakLeft = new(nameof(ChannelStripViewModel.PeakLeft));
+    public static readonly PropertyChangedEventArgs PeakRight = new(nameof(ChannelStripViewModel.PeakRight));
+    public static readonly PropertyChangedEventArgs Clipped = new(nameof(ChannelStripViewModel.Clipped));
+    public static readonly PropertyChangedEventArgs ConnectionState = new(nameof(ChannelStripViewModel.ConnectionState));
+    public static readonly PropertyChangedEventArgs IsConnected = new(nameof(ChannelStripViewModel.IsConnected));
+    public static readonly PropertyChangedEventArgs GainDb = new(nameof(ChannelStripViewModel.GainDb));
+    public static readonly PropertyChangedEventArgs GainDbFormatted = new(nameof(ChannelStripViewModel.GainDbFormatted));
+    public static readonly PropertyChangedEventArgs IsEnabled = new(nameof(ChannelStripViewModel.IsEnabled));
+    public static readonly PropertyChangedEventArgs IsMuted = new(nameof(ChannelStripViewModel.IsMuted));
+    public static readonly PropertyChangedEventArgs IsSolo = new(nameof(ChannelStripViewModel.IsSolo));
+    public static readonly PropertyChangedEventArgs RouteToHw = new(nameof(ChannelStripViewModel.RouteToHw));
+    public static readonly PropertyChangedEventArgs RouteToVirtual = new(nameof(ChannelStripViewModel.RouteToVirtual));
+    public static readonly PropertyChangedEventArgs SelectedDevice = new(nameof(ChannelStripViewModel.SelectedDevice));
+    public static readonly PropertyChangedEventArgs BackendMode = new(nameof(ChannelStripViewModel.BackendMode));
+    public static readonly PropertyChangedEventArgs All = new(string.Empty);
 }
 
 public sealed class ChannelStripViewModel : ObservableObject
@@ -74,9 +107,9 @@ public sealed class ChannelStripViewModel : ObservableObject
         get => _isEnabled;
         set
         {
-            if (SetProperty(ref _isEnabled, value))
+            if (SetProperty(ref _isEnabled, value, CachedPropArgs.IsEnabled))
             {
-                OnPropertyChanged(nameof(IsConnected));
+                OnPropertyChanged(CachedPropArgs.IsConnected);
                 if (!_suppressCallbacks)
                     _parent.OnChannelEnabledChanged(Index, value);
             }
@@ -88,7 +121,7 @@ public sealed class ChannelStripViewModel : ObservableObject
         get => _isMuted;
         set
         {
-            if (SetProperty(ref _isMuted, value) && !_suppressCallbacks)
+            if (SetProperty(ref _isMuted, value, CachedPropArgs.IsMuted) && !_suppressCallbacks)
                 _parent.OnChannelMuteChanged(Index, value);
         }
     }
@@ -98,7 +131,7 @@ public sealed class ChannelStripViewModel : ObservableObject
         get => _isSolo;
         set
         {
-            if (SetProperty(ref _isSolo, value) && !_suppressCallbacks)
+            if (SetProperty(ref _isSolo, value, CachedPropArgs.IsSolo) && !_suppressCallbacks)
                 _parent.OnChannelSoloChanged(Index, value);
         }
     }
@@ -108,7 +141,7 @@ public sealed class ChannelStripViewModel : ObservableObject
         get => _routeToHw;
         set
         {
-            if (SetProperty(ref _routeToHw, value) && !_suppressCallbacks)
+            if (SetProperty(ref _routeToHw, value, CachedPropArgs.RouteToHw) && !_suppressCallbacks)
                 _parent.OnChannelRoutingChanged(Index, 0, value);
         }
     }
@@ -118,7 +151,7 @@ public sealed class ChannelStripViewModel : ObservableObject
         get => _routeToVirtual;
         set
         {
-            if (SetProperty(ref _routeToVirtual, value) && !_suppressCallbacks)
+            if (SetProperty(ref _routeToVirtual, value, CachedPropArgs.RouteToVirtual) && !_suppressCallbacks)
                 _parent.OnChannelRoutingChanged(Index, 1, value);
         }
     }
@@ -129,9 +162,9 @@ public sealed class ChannelStripViewModel : ObservableObject
         set
         {
             float clamped = Math.Clamp(value, -60.0f, 12.0f);
-            if (SetProperty(ref _gainDb, clamped))
+            if (SetProperty(ref _gainDb, clamped, CachedPropArgs.GainDb))
             {
-                OnPropertyChanged(nameof(GainDbFormatted));
+                OnPropertyChanged(CachedPropArgs.GainDbFormatted);
                 if (!_suppressCallbacks)
                     _parent.OnChannelGainChanged(Index, clamped);
             }
@@ -145,7 +178,7 @@ public sealed class ChannelStripViewModel : ObservableObject
         get => _selectedDevice;
         set
         {
-            if (SetProperty(ref _selectedDevice, value) && !_suppressCallbacks)
+            if (SetProperty(ref _selectedDevice, value, CachedPropArgs.SelectedDevice) && !_suppressCallbacks)
                 _parent.OnChannelDeviceChanged(Index, value);
         }
     }
@@ -155,23 +188,24 @@ public sealed class ChannelStripViewModel : ObservableObject
         get => _backendMode;
         set
         {
-            if (SetProperty(ref _backendMode, value) && !_suppressCallbacks)
+            if (SetProperty(ref _backendMode, value, CachedPropArgs.BackendMode) && !_suppressCallbacks)
                 _parent.OnChannelBackendChanged(Index, value);
         }
     }
 
-    public float PeakLeft { get => _peakLeft; private set => SetProperty(ref _peakLeft, value); }
-    public float PeakRight { get => _peakRight; private set => SetProperty(ref _peakRight, value); }
-    public bool Clipped { get => _clipped; private set => SetProperty(ref _clipped, value); }
+    public float PeakLeft { get => _peakLeft; private set => SetProperty(ref _peakLeft, value, CachedPropArgs.PeakLeft); }
+    public float PeakRight { get => _peakRight; private set => SetProperty(ref _peakRight, value, CachedPropArgs.PeakRight); }
+    public bool Clipped { get => _clipped; private set => SetProperty(ref _clipped, value, CachedPropArgs.Clipped); }
     public bool IsConnected => _isEnabled && _connectionState == DeviceConnectionState.Connected;
+    public bool HasPendingDecay => _peakLeft > 0.0f || _peakRight > 0.0f;
 
     public DeviceConnectionState ConnectionState
     {
         get => _connectionState;
         private set
         {
-            if (SetProperty(ref _connectionState, value))
-                OnPropertyChanged(nameof(IsConnected));
+            if (SetProperty(ref _connectionState, value, CachedPropArgs.ConnectionState))
+                OnPropertyChanged(CachedPropArgs.IsConnected);
         }
     }
 
@@ -180,8 +214,8 @@ public sealed class ChannelStripViewModel : ObservableObject
         if (_isEnabled == enabled) return;
         _suppressCallbacks = true;
         _isEnabled = enabled;
-        OnPropertyChanged(nameof(IsEnabled));
-        OnPropertyChanged(nameof(IsConnected));
+        OnPropertyChanged(CachedPropArgs.IsEnabled);
+        OnPropertyChanged(CachedPropArgs.IsConnected);
         _suppressCallbacks = false;
     }
 
@@ -196,16 +230,46 @@ public sealed class ChannelStripViewModel : ObservableObject
         _gainDb = cfg.GainDb;
         _backendMode = cfg.BackendMode;
         _selectedDevice = matchedDevice;
-        OnPropertyChanged(string.Empty);
+        OnPropertyChanged(CachedPropArgs.All);
         _suppressCallbacks = false;
     }
 
     public void UpdateTelemetry(in EngineNative.SmChannelTelemetry t)
     {
-        PeakLeft = PeakLeft * 0.45f + t.PeakLeft * 0.55f;
-        PeakRight = PeakRight * 0.45f + t.PeakRight * 0.55f;
-        Clipped = t.Clipped != 0;
-        ConnectionState = (DeviceConnectionState)t.ConnectionState;
+        ApplyPeakTargets(
+            t.PeakLeft < 1.0e-4f ? 0.0f : t.PeakLeft,
+            t.PeakRight < 1.0e-4f ? 0.0f : t.PeakRight);
+
+        if (_clipped != (t.Clipped != 0))
+            Clipped = t.Clipped != 0;
+        if (_connectionState != (DeviceConnectionState)t.ConnectionState)
+            ConnectionState = (DeviceConnectionState)t.ConnectionState;
+    }
+
+    public void StepDecay()
+    {
+        if (HasPendingDecay)
+        {
+            ApplyPeakTargets(0.0f, 0.0f);
+        }
+    }
+
+    private void ApplyPeakTargets(float targetL, float targetR)
+    {
+        float nextL = _peakLeft * 0.45f + targetL * 0.55f;
+        float nextR = _peakRight * 0.45f + targetR * 0.55f;
+        if (nextL < 1.0e-4f) nextL = 0.0f;
+        if (nextR < 1.0e-4f) nextR = 0.0f;
+
+        if ((nextL == 0.0f && _peakLeft != 0.0f) || MathF.Abs(nextL - _peakLeft) > 0.002f)
+            PeakLeft = nextL;
+        else
+            _peakLeft = nextL;
+
+        if ((nextR == 0.0f && _peakRight != 0.0f) || MathF.Abs(nextR - _peakRight) > 0.002f)
+            PeakRight = nextR;
+        else
+            _peakRight = nextR;
     }
 }
 
@@ -250,9 +314,9 @@ public sealed class OutputStripViewModel : ObservableObject
         get => _isEnabled;
         set
         {
-            if (SetProperty(ref _isEnabled, value))
+            if (SetProperty(ref _isEnabled, value, CachedPropArgs.IsEnabled))
             {
-                OnPropertyChanged(nameof(IsConnected));
+                OnPropertyChanged(CachedPropArgs.IsConnected);
                 if (!_suppressCallbacks)
                     _parent.OnOutputEnabledChanged(Index, value);
             }
@@ -264,7 +328,7 @@ public sealed class OutputStripViewModel : ObservableObject
         get => _isMuted;
         set
         {
-            if (SetProperty(ref _isMuted, value) && !_suppressCallbacks)
+            if (SetProperty(ref _isMuted, value, CachedPropArgs.IsMuted) && !_suppressCallbacks)
                 _parent.OnOutputMuteChanged(Index, value);
         }
     }
@@ -275,9 +339,9 @@ public sealed class OutputStripViewModel : ObservableObject
         set
         {
             float clamped = Math.Clamp(value, -60.0f, 12.0f);
-            if (SetProperty(ref _gainDb, clamped))
+            if (SetProperty(ref _gainDb, clamped, CachedPropArgs.GainDb))
             {
-                OnPropertyChanged(nameof(GainDbFormatted));
+                OnPropertyChanged(CachedPropArgs.GainDbFormatted);
                 if (!_suppressCallbacks)
                     _parent.OnOutputGainChanged(Index, clamped);
             }
@@ -291,7 +355,7 @@ public sealed class OutputStripViewModel : ObservableObject
         get => _selectedDevice;
         set
         {
-            if (SetProperty(ref _selectedDevice, value) && !_suppressCallbacks)
+            if (SetProperty(ref _selectedDevice, value, CachedPropArgs.SelectedDevice) && !_suppressCallbacks)
                 _parent.OnOutputDeviceChanged(Index, value);
         }
     }
@@ -301,23 +365,24 @@ public sealed class OutputStripViewModel : ObservableObject
         get => _backendMode;
         set
         {
-            if (SetProperty(ref _backendMode, value) && !_suppressCallbacks)
+            if (SetProperty(ref _backendMode, value, CachedPropArgs.BackendMode) && !_suppressCallbacks)
                 _parent.OnOutputBackendChanged(Index, value);
         }
     }
 
-    public float PeakLeft { get => _peakLeft; private set => SetProperty(ref _peakLeft, value); }
-    public float PeakRight { get => _peakRight; private set => SetProperty(ref _peakRight, value); }
-    public bool Clipped { get => _clipped; private set => SetProperty(ref _clipped, value); }
+    public float PeakLeft { get => _peakLeft; private set => SetProperty(ref _peakLeft, value, CachedPropArgs.PeakLeft); }
+    public float PeakRight { get => _peakRight; private set => SetProperty(ref _peakRight, value, CachedPropArgs.PeakRight); }
+    public bool Clipped { get => _clipped; private set => SetProperty(ref _clipped, value, CachedPropArgs.Clipped); }
     public bool IsConnected => _isEnabled && _connectionState == DeviceConnectionState.Connected;
+    public bool HasPendingDecay => _peakLeft > 0.0f || _peakRight > 0.0f;
 
     public DeviceConnectionState ConnectionState
     {
         get => _connectionState;
         private set
         {
-            if (SetProperty(ref _connectionState, value))
-                OnPropertyChanged(nameof(IsConnected));
+            if (SetProperty(ref _connectionState, value, CachedPropArgs.ConnectionState))
+                OnPropertyChanged(CachedPropArgs.IsConnected);
         }
     }
 
@@ -326,8 +391,8 @@ public sealed class OutputStripViewModel : ObservableObject
         if (_isEnabled == enabled) return;
         _suppressCallbacks = true;
         _isEnabled = enabled;
-        OnPropertyChanged(nameof(IsEnabled));
-        OnPropertyChanged(nameof(IsConnected));
+        OnPropertyChanged(CachedPropArgs.IsEnabled);
+        OnPropertyChanged(CachedPropArgs.IsConnected);
         _suppressCallbacks = false;
     }
 
@@ -339,16 +404,46 @@ public sealed class OutputStripViewModel : ObservableObject
         _gainDb = cfg.GainDb;
         _backendMode = cfg.BackendMode;
         _selectedDevice = matchedDevice;
-        OnPropertyChanged(string.Empty);
+        OnPropertyChanged(CachedPropArgs.All);
         _suppressCallbacks = false;
     }
 
     public void UpdateTelemetry(in EngineNative.SmChannelTelemetry t)
     {
-        PeakLeft = PeakLeft * 0.45f + t.PeakLeft * 0.55f;
-        PeakRight = PeakRight * 0.45f + t.PeakRight * 0.55f;
-        Clipped = t.Clipped != 0;
-        ConnectionState = (DeviceConnectionState)t.ConnectionState;
+        ApplyPeakTargets(
+            t.PeakLeft < 1.0e-4f ? 0.0f : t.PeakLeft,
+            t.PeakRight < 1.0e-4f ? 0.0f : t.PeakRight);
+
+        if (_clipped != (t.Clipped != 0))
+            Clipped = t.Clipped != 0;
+        if (_connectionState != (DeviceConnectionState)t.ConnectionState)
+            ConnectionState = (DeviceConnectionState)t.ConnectionState;
+    }
+
+    public void StepDecay()
+    {
+        if (HasPendingDecay)
+        {
+            ApplyPeakTargets(0.0f, 0.0f);
+        }
+    }
+
+    private void ApplyPeakTargets(float targetL, float targetR)
+    {
+        float nextL = _peakLeft * 0.45f + targetL * 0.55f;
+        float nextR = _peakRight * 0.45f + targetR * 0.55f;
+        if (nextL < 1.0e-4f) nextL = 0.0f;
+        if (nextR < 1.0e-4f) nextR = 0.0f;
+
+        if ((nextL == 0.0f && _peakLeft != 0.0f) || MathF.Abs(nextL - _peakLeft) > 0.002f)
+            PeakLeft = nextL;
+        else
+            _peakLeft = nextL;
+
+        if ((nextR == 0.0f && _peakRight != 0.0f) || MathF.Abs(nextR - _peakRight) > 0.002f)
+            PeakRight = nextR;
+        else
+            _peakRight = nextR;
     }
 }
 
@@ -357,9 +452,12 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
     private readonly SettingsService _settingsService = new();
     private readonly TelemetryReader _telemetryReader = new();
     private readonly DispatcherTimer _telemetryTimer;
+    private readonly DispatcherTimer _saveDebounceTimer;
     private nint _engineHandle;
     private ulong _lastDeviceChangeCounter;
     private bool _isRefreshingDevices;
+    private bool _isUiActive = true;
+    private bool _savePending;
 
     private AppSettings _settings;
     private bool _isSettingsOpen;
@@ -390,9 +488,15 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
         RefreshDevicesCommand = new RelayCommand(RefreshDevices);
         RestartEngineCommand = new RelayCommand(RestartEngine);
 
-        _telemetryTimer = new DispatcherTimer(DispatcherPriority.Render)
+        _saveDebounceTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
-            Interval = TimeSpan.FromMilliseconds(16) // ~60 Hz
+            Interval = TimeSpan.FromMilliseconds(350)
+        };
+        _saveDebounceTimer.Tick += (_, _) => FlushSave();
+
+        _telemetryTimer = new DispatcherTimer(DispatcherPriority.Normal)
+        {
+            Interval = TimeSpan.FromMilliseconds(33) // ~30 Hz when visible
         };
         _telemetryTimer.Tick += (_, _) => PollTelemetry();
     }
@@ -470,6 +574,31 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
 
     public AppSettings CurrentSettings => _settings;
 
+    public void SetUiActive(bool active)
+    {
+        if (_isUiActive == active) return;
+        _isUiActive = active;
+
+        if (_engineHandle == nint.Zero) return;
+
+        if (active)
+        {
+            _telemetryTimer.Interval = TimeSpan.FromMilliseconds(33);
+            _telemetryTimer.Start();
+            PollTelemetry();
+        }
+        else if (_settings.AutoDetectDevices)
+        {
+            // Keep lightweight 1 Hz hot-plug polling only while minimized/in tray
+            _telemetryTimer.Interval = TimeSpan.FromMilliseconds(1000);
+            _telemetryTimer.Start();
+        }
+        else
+        {
+            _telemetryTimer.Stop();
+        }
+    }
+
     public void InitializeEngine()
     {
         try
@@ -478,7 +607,17 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
             RefreshDevices();
             SyncViewModelsFromSettings();
             StartOrApplyEngine();
-            _telemetryTimer.Start();
+
+            if (_isUiActive)
+            {
+                _telemetryTimer.Interval = TimeSpan.FromMilliseconds(33);
+                _telemetryTimer.Start();
+            }
+            else if (_settings.AutoDetectDevices)
+            {
+                _telemetryTimer.Interval = TimeSpan.FromMilliseconds(1000);
+                _telemetryTimer.Start();
+            }
         }
         catch (DllNotFoundException)
         {
@@ -622,12 +761,50 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
             }
         }
 
+        if (!_isUiActive) return;
+
         if (_telemetryReader.TryRead(_engineHandle, out var snap))
         {
             for (int i = 0; i < 4; i++)
-                Inputs[i].UpdateTelemetry(in snap.Inputs[i]);
+            {
+                var ch = snap.GetInput(i);
+                Inputs[i].UpdateTelemetry(in ch);
+            }
             for (int o = 0; o < 2; o++)
-                Outputs[o].UpdateTelemetry(in snap.Outputs[o]);
+            {
+                var ch = snap.GetOutput(o);
+                Outputs[o].UpdateTelemetry(in ch);
+            }
+        }
+        else
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                if (Inputs[i].HasPendingDecay)
+                    Inputs[i].StepDecay();
+            }
+            for (int o = 0; o < 2; o++)
+            {
+                if (Outputs[o].HasPendingDecay)
+                    Outputs[o].StepDecay();
+            }
+        }
+    }
+
+    private void ScheduleSave()
+    {
+        _savePending = true;
+        _saveDebounceTimer.Stop();
+        _saveDebounceTimer.Start();
+    }
+
+    private void FlushSave()
+    {
+        _saveDebounceTimer.Stop();
+        if (_savePending)
+        {
+            _savePending = false;
+            _settingsService.Save(_settings);
         }
     }
 
@@ -636,7 +813,7 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
         _settings.Inputs[(int)idx].Enabled = enabled;
         if (_engineHandle != nint.Zero)
             EngineNative.SmEngine_SetInputEnabled(_engineHandle, idx, enabled ? 1u : 0u);
-        _settingsService.Save(_settings);
+        ScheduleSave();
     }
 
     internal void OnChannelGainChanged(uint idx, float gainDb)
@@ -644,7 +821,7 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
         _settings.Inputs[(int)idx].GainDb = gainDb;
         if (_engineHandle != nint.Zero)
             EngineNative.SmEngine_SetInputGainDb(_engineHandle, idx, gainDb);
-        _settingsService.Save(_settings);
+        ScheduleSave();
     }
 
     internal void OnChannelMuteChanged(uint idx, bool muted)
@@ -652,7 +829,7 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
         _settings.Inputs[(int)idx].Muted = muted;
         if (_engineHandle != nint.Zero)
             EngineNative.SmEngine_SetInputMute(_engineHandle, idx, muted ? 1u : 0u);
-        _settingsService.Save(_settings);
+        ScheduleSave();
     }
 
     internal void OnChannelSoloChanged(uint idx, bool solo)
@@ -660,7 +837,7 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
         _settings.Inputs[(int)idx].Solo = solo;
         if (_engineHandle != nint.Zero)
             EngineNative.SmEngine_SetInputSolo(_engineHandle, idx, solo ? 1u : 0u);
-        _settingsService.Save(_settings);
+        ScheduleSave();
     }
 
     internal void OnChannelRoutingChanged(uint idx, uint outputIdx, bool enabled)
@@ -672,7 +849,7 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
 
         if (_engineHandle != nint.Zero)
             EngineNative.SmEngine_SetInputRouting(_engineHandle, idx, outputIdx, enabled ? 1u : 0u);
-        _settingsService.Save(_settings);
+        ScheduleSave();
     }
 
     internal void OnChannelDeviceChanged(uint idx, AudioDeviceOption? opt)
@@ -697,7 +874,8 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
             else if (_settings.Inputs[(int)idx].BackendMode == AudioBackendMode.Asio)
                 _settings.Inputs[(int)idx].BackendMode = AudioBackendMode.WasapiShared;
         }
-        _settingsService.Save(_settings);
+        _savePending = true;
+        FlushSave();
         StartOrApplyEngine();
     }
 
@@ -705,7 +883,8 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
     {
         if (_isRefreshingDevices) return;
         _settings.Inputs[(int)idx].BackendMode = mode;
-        _settingsService.Save(_settings);
+        _savePending = true;
+        FlushSave();
         StartOrApplyEngine();
     }
 
@@ -714,7 +893,7 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
         _settings.Outputs[(int)idx].Enabled = enabled;
         if (_engineHandle != nint.Zero)
             EngineNative.SmEngine_SetOutputEnabled(_engineHandle, idx, enabled ? 1u : 0u);
-        _settingsService.Save(_settings);
+        ScheduleSave();
     }
 
     internal void OnOutputGainChanged(uint idx, float gainDb)
@@ -722,7 +901,7 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
         _settings.Outputs[(int)idx].GainDb = gainDb;
         if (_engineHandle != nint.Zero)
             EngineNative.SmEngine_SetOutputGainDb(_engineHandle, idx, gainDb);
-        _settingsService.Save(_settings);
+        ScheduleSave();
     }
 
     internal void OnOutputMuteChanged(uint idx, bool muted)
@@ -730,7 +909,7 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
         _settings.Outputs[(int)idx].Muted = muted;
         if (_engineHandle != nint.Zero)
             EngineNative.SmEngine_SetOutputMute(_engineHandle, idx, muted ? 1u : 0u);
-        _settingsService.Save(_settings);
+        ScheduleSave();
     }
 
     internal void OnOutputDeviceChanged(uint idx, AudioDeviceOption? opt)
@@ -755,7 +934,8 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
             else if (_settings.Outputs[(int)idx].BackendMode == AudioBackendMode.Asio)
                 _settings.Outputs[(int)idx].BackendMode = AudioBackendMode.WasapiShared;
         }
-        _settingsService.Save(_settings);
+        _savePending = true;
+        FlushSave();
         StartOrApplyEngine();
     }
 
@@ -763,14 +943,16 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
     {
         if (_isRefreshingDevices) return;
         _settings.Outputs[(int)idx].BackendMode = mode;
-        _settingsService.Save(_settings);
+        _savePending = true;
+        FlushSave();
         StartOrApplyEngine();
     }
 
     private void SaveAndApplySettings()
     {
         AutostartService.SetEnabled(_settings.AutostartWithWindows, _settings.StartMinimized);
-        _settingsService.Save(_settings);
+        _savePending = true;
+        FlushSave();
         StartOrApplyEngine();
         IsSettingsOpen = false;
     }
@@ -780,10 +962,11 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
         _settings = new AppSettings();
         ThemeService.ApplyTheme(_settings.DesignTheme);
         AutostartService.SetEnabled(false, false);
-        _settingsService.Save(_settings);
+        _savePending = true;
+        FlushSave();
         SyncViewModelsFromSettings();
         StartOrApplyEngine();
-        OnPropertyChanged(string.Empty);
+        OnPropertyChanged(CachedPropArgs.All);
     }
 
     private void RestartEngine()
@@ -795,7 +978,9 @@ public sealed class MixerViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         _telemetryTimer.Stop();
-        _settingsService.Save(_settings);
+        _saveDebounceTimer.Stop();
+        _savePending = true;
+        FlushSave();
         _telemetryReader.Dispose();
         if (_engineHandle != nint.Zero)
         {

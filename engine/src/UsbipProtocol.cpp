@@ -167,7 +167,8 @@ std::vector<uint8_t> EncodeImportReply(uint32_t status, const ExportedDeviceInfo
     return frame;
 }
 
-std::vector<uint8_t> EncodeRetSubmit(
+void EncodeRetSubmitInto(
+    std::vector<uint8_t>& frame,
     const SubmitRequest& req,
     int32_t status,
     uint32_t actualLength,
@@ -180,28 +181,51 @@ std::vector<uint8_t> EncodeRetSubmit(
     const size_t dataBytes = (status == kStatusOk && inData) ? inLen : 0u;
     const uint32_t startFrame = isIso ? req.body.startFrame : 0u;
     const uint32_t numPackets = isIso ? static_cast<uint32_t>(packets.size()) : kNoIsoPackets;
+    const size_t isoBytes = isIso ? packets.size() * kIsoPacketSize : 0u;
+    const size_t totalBytes = kRetHeaderSize + dataBytes + isoBytes;
 
-    std::vector<uint8_t> frame;
-    frame.reserve(kRetHeaderSize + dataBytes + (isIso ? packets.size() * kIsoPacketSize : 0));
+    frame.resize(totalBytes);
+    uint8_t* p = frame.data();
 
-    const auto hdr = BasicHeader{kRetSubmit, req.header.sequence, 0, 0, 0}.Encode();
-    frame.insert(frame.end(), hdr.begin(), hdr.end());
-    PutI32Be(frame, status);
-    PutU32Be(frame, outActual);
-    PutU32Be(frame, startFrame);
-    PutU32Be(frame, numPackets);
-    PutU32Be(frame, errorCount);
-    frame.resize(frame.size() + 8, 0);
+    // BasicHeader (20 bytes)
+    WriteU32Be(p + 0, kRetSubmit);
+    WriteU32Be(p + 4, req.header.sequence);
+    std::memset(p + 8, 0, 12);
 
+    // RetSubmit body (28 bytes)
+    WriteU32Be(p + 20, static_cast<uint32_t>(status));
+    WriteU32Be(p + 24, outActual);
+    WriteU32Be(p + 28, startFrame);
+    WriteU32Be(p + 32, numPackets);
+    WriteU32Be(p + 36, errorCount);
+    std::memset(p + 40, 0, 8);
+
+    size_t cursor = kRetHeaderSize;
     if (dataBytes > 0) {
-        frame.insert(frame.end(), inData, inData + dataBytes);
+        std::memcpy(p + cursor, inData, dataBytes);
+        cursor += dataBytes;
     }
     if (isIso) {
-        for (const auto& p : packets) {
-            const auto enc = p.Encode();
-            frame.insert(frame.end(), enc.begin(), enc.end());
+        for (const auto& pkt : packets) {
+            WriteU32Be(p + cursor + 0, pkt.offset);
+            WriteU32Be(p + cursor + 4, pkt.length);
+            WriteU32Be(p + cursor + 8, pkt.actualLength);
+            WriteU32Be(p + cursor + 12, static_cast<uint32_t>(pkt.status));
+            cursor += kIsoPacketSize;
         }
     }
+}
+
+std::vector<uint8_t> EncodeRetSubmit(
+    const SubmitRequest& req,
+    int32_t status,
+    uint32_t actualLength,
+    const uint8_t* inData,
+    size_t inLen,
+    const std::vector<IsoPacketDescriptor>& packets,
+    uint32_t errorCount) {
+    std::vector<uint8_t> frame;
+    EncodeRetSubmitInto(frame, req, status, actualLength, inData, inLen, packets, errorCount);
     return frame;
 }
 
@@ -259,10 +283,11 @@ std::string ReadFixedString(const uint8_t* buf, size_t len) {
 IsoTimeline::TimePoint IsoTimeline::Reserve(uint32_t endpoint, uint32_t packets, TimePoint now) noexcept {
     const uint64_t ms = std::clamp<uint64_t>(packets, 1, 250);
     const auto duration = std::chrono::milliseconds(ms);
-    auto it = nextDeadline_.find(endpoint);
-    const TimePoint base = (it != nextDeadline_.end() && it->second > now) ? it->second : now;
+    const size_t slot = static_cast<size_t>(endpoint & 0x0Fu);
+    const TimePoint prev = nextDeadline_[slot];
+    const TimePoint base = (prev > now) ? prev : now;
     const TimePoint deadline = base + duration;
-    nextDeadline_[endpoint] = deadline;
+    nextDeadline_[slot] = deadline;
     return deadline;
 }
 

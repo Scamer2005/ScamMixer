@@ -8,6 +8,9 @@
         Width="1160" Height="640"
         MinWidth="980" MinHeight="560"
         WindowStartupLocation="CenterScreen"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display"
         Background="{DynamicResource BgPrimaryBrush}"
         Foreground="{DynamicResource TextPrimaryBrush}">
     <Window.InputBindings>

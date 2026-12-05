@@ -14,6 +14,9 @@
     <Version>1.0.0</Version>
     <Authors>ScamMixer Contributors</Authors>
     <Description>Native low-latency Windows real-time audio mixer</Description>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <TieredPGO>true</TieredPGO>
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="Assets\ScamMixer.ico" />

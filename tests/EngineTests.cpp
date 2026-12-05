@@ -412,9 +412,181 @@ void TestResamplerContinuousExactFrames() {
     std::cout << "[PASS] TestResamplerContinuousExactFrames (0 missing frames, click-free bypass transitions)\n";
 }
 
+void TestFastPathAndZeroAllocParity() {
+    // 1) EncodeRetSubmitInto matches EncodeRetSubmit byte-for-byte across multiple calls
+    usbip::SubmitRequest req{};
+    req.header.sequence = 77;
+    req.header.direction = usbip::kDirectionIn;
+    req.header.ep = 2;
+    req.body.numberOfPackets = 2;
+    req.isoPackets = {{0, 192, 192, 0}, {192, 192, 192, 0}};
+    std::vector<uint8_t> payload(384, 0x3C);
+
+    const auto expected = usbip::EncodeRetSubmit(req, usbip::kStatusOk, 384, payload.data(), payload.size(), req.isoPackets, 0);
+    std::vector<uint8_t> reused(1024, 0xAA);
+    usbip::EncodeRetSubmitInto(reused, req, usbip::kStatusOk, 384, payload.data(), payload.size(), req.isoPackets, 0);
+    SM_CHECK(reused == expected);
+
+    // 2) MixerCore silent/idle -> active 0dB -> muted -> restored continuity
+    MixerCore mixer;
+    mixer.Configure(48000, 192);
+    mixer.SetInputEnabled(0, true);
+    mixer.SetInputGainDb(0, 0.0f);
+    mixer.SetOutputEnabled(0, true);
+    mixer.SetOutputGainDb(0, 0.0f);
+
+    // Idle silent block produces zero meters & zero signal
+    mixer.ProcessBlock(192);
+    SM_CHECK(mixer.Telemetry().inputMeters[0].peakLeft == 0.0f);
+    SM_CHECK(mixer.Telemetry().outputMeters[0].peakLeft == 0.0f);
+    std::vector<float> out(192 * 2, 0.0f);
+    SM_CHECK(mixer.PopOutputFrames(0, out.data(), 192) == 192);
+    SM_CHECK(out[100] == 0.0f);
+
+    std::vector<float> active(192 * 2, 0.5f);
+    mixer.PushInputFrames(0, active.data(), 192);
+    mixer.ProcessBlock(192);
+    SM_CHECK(mixer.PopOutputFrames(0, out.data(), 192) == 192);
+    SM_CHECK(std::abs(out[100] - 0.5f) < 1e-5f);
+    SM_CHECK(std::abs(mixer.Telemetry().outputMeters[0].peakLeft - 0.5f) < 1e-5f);
+
+    // Mute and let 5ms smoother settle cleanly past 1e-7 threshold to exact zero
+    mixer.SetInputMute(0, true);
+    for (int i = 0; i < 24; ++i) {
+        mixer.PushInputFrames(0, active.data(), 192);
+        mixer.ProcessBlock(192);
+        mixer.PopOutputFrames(0, out.data(), 192);
+    }
+    SM_CHECK(mixer.Telemetry().inputMeters[0].peakLeft == 0.0f);
+    SM_CHECK(mixer.Telemetry().outputMeters[0].peakLeft == 0.0f);
+
+    std::cout << "[PASS] TestFastPathAndZeroAllocParity\n";
+}
+
+void TestSimdDspAndResamplerBypassParity() {
+    // Verify SSE2 + scalar tail parity across odd/unaligned sample counts
+    const size_t testSizes[] = {1, 2, 3, 7, 8, 9, 15, 19, 127, 480};
+    for (size_t n : testSizes) {
+        std::vector<float> orig(n);
+        std::vector<int16_t> pcm(n);
+        std::vector<float> decoded(n);
+        for (size_t i = 0; i < n; ++i) {
+            orig[i] = std::sin(0.17f * static_cast<float>(i + 1)) * 0.9f;
+        }
+
+        // Encode/Decode round-trip with scaling gain = 0.5f and inverse gain = 2.0f
+        dsp::EncodeFloatToInt16(orig.data(), pcm.data(), n, 0.5f);
+        dsp::DecodeInt16ToFloat(pcm.data(), decoded.data(), n, 2.0f);
+        for (size_t i = 0; i < n; ++i) {
+            SM_CHECK(std::abs(decoded[i] - orig[i]) < 2.0e-4f);
+        }
+
+        // Clamping check on extreme float values
+        std::vector<float> clipIn(n);
+        std::vector<int16_t> clipPcm(n);
+        for (size_t i = 0; i < n; ++i) {
+            clipIn[i] = (i % 2 == 0) ? 1.75f : -1.75f;
+        }
+        dsp::EncodeFloatToInt16(clipIn.data(), clipPcm.data(), n, 1.0f);
+        for (size_t i = 0; i < n; ++i) {
+            const int16_t expPcm = (i % 2 == 0) ? 32767 : -32767;
+            SM_CHECK(clipPcm[i] == expPcm);
+        }
+
+        // MultiplyBuffer & AccumulateBuffer & AccumulateScaledBuffer
+        std::vector<float> bufA(n, 0.5f);
+        dsp::MultiplyBuffer(bufA.data(), 0.25f, n);
+        for (float v : bufA) {
+            SM_CHECK(std::abs(v - 0.125f) < 1e-6f);
+        }
+        std::vector<float> bufB(n, 0.4f);
+        dsp::AccumulateBuffer(bufA.data(), bufB.data(), n);
+        for (float v : bufA) {
+            SM_CHECK(std::abs(v - 0.525f) < 1e-6f);
+        }
+        dsp::AccumulateScaledBuffer(bufA.data(), bufB.data(), 0.5f, n);
+        for (float v : bufA) {
+            SM_CHECK(std::abs(v - 0.725f) < 1e-6f);
+        }
+
+        // SoftLimitCopy & SoftLimitScaledCopy (<=0.92 fast pass + >0.92 soft limit)
+        std::vector<float> slSrc(n);
+        std::vector<float> slDst(n);
+        for (size_t i = 0; i < n; ++i) {
+            slSrc[i] = (i % 5 == 0) ? 1.4f : -0.5f;
+        }
+        dsp::SoftLimitCopy(slDst.data(), slSrc.data(), n);
+        for (size_t i = 0; i < n; ++i) {
+            SM_CHECK(std::abs(slDst[i] - dsp::SoftLimit(slSrc[i])) < 1e-6f);
+        }
+        dsp::SoftLimitScaledCopy(slDst.data(), slSrc.data(), 0.8f, n);
+        for (size_t i = 0; i < n; ++i) {
+            SM_CHECK(std::abs(slDst[i] - dsp::SoftLimit(slSrc[i] * 0.8f)) < 1e-6f);
+        }
+
+        // IsBufferSilent (-0.0f counts silent; 1e-4f does not)
+        std::vector<float> sil(n, -0.0f);
+        SM_CHECK(dsp::IsBufferSilent(sil.data(), n));
+        sil[n - 1] = 1.0e-4f;
+        SM_CHECK(!dsp::IsBufferSilent(sil.data(), n));
+    }
+
+    // Mono -> Stereo SSE2 conversion tail parity
+    std::vector<float> monoIn = {0.1f, -0.2f, 0.3f, -0.4f, 0.5f, -0.6f, 0.7f};
+    std::vector<float> stereoOut(monoIn.size() * 2, 0.0f);
+    dsp::ConvertToStereoFloat(monoIn.data(), 1, stereoOut.data(), monoIn.size());
+    for (size_t i = 0; i < monoIn.size(); ++i) {
+        SM_CHECK(stereoOut[i * 2] == monoIn[i]);
+        SM_CHECK(stereoOut[i * 2 + 1] == monoIn[i]);
+    }
+
+    // AdaptiveResampler short-chunk (< 4 frames) bypass & AdvanceSilent parity
+    AdaptiveResampler rBypass;
+    rBypass.Configure(48000, 48000, 1024);
+    SM_CHECK(rBypass.IsHistorySilent());
+    SM_CHECK(rBypass.IsBypass());
+
+    std::vector<float> seqIn = {
+        0.1f, -0.1f,
+        0.2f, -0.2f,
+        0.3f, -0.3f,
+        0.4f, -0.4f,
+        0.5f, -0.5f,
+        0.6f, -0.6f,
+        0.7f, -0.7f,
+        0.8f, -0.8f,
+        0.9f, -0.9f,
+        1.0f, -1.0f
+    };
+    const size_t chunkSizes[] = {1, 2, 3, 4};
+    size_t pos = 0;
+    std::vector<float> streamedOut;
+    for (size_t c : chunkSizes) {
+        std::vector<float> tmp(c * 2);
+        const size_t got = rBypass.ProcessStereo(seqIn.data() + pos * 2, c, tmp.data(), c);
+        SM_CHECK(got == c);
+        streamedOut.insert(streamedOut.end(), tmp.begin(), tmp.end());
+        pos += c;
+    }
+    SM_CHECK(!rBypass.IsHistorySilent());
+    // Exact 2-frame group delay alignment: [0,0], [0,0], seqIn[0..7]
+    SM_CHECK(streamedOut[0] == 0.0f && streamedOut[2] == 0.0f);
+    for (size_t f = 2; f < pos; ++f) {
+        SM_CHECK(std::abs(streamedOut[f * 2] - seqIn[(f - 2) * 2]) < 1e-6f);
+        SM_CHECK(std::abs(streamedOut[f * 2 + 1] - seqIn[(f - 2) * 2 + 1]) < 1e-6f);
+    }
+    rBypass.AdvanceSilent(2);
+    SM_CHECK(!rBypass.IsHistorySilent());
+    rBypass.AdvanceSilent(2);
+    SM_CHECK(rBypass.IsHistorySilent());
+
+    std::cout << "[PASS] TestSimdDspAndResamplerBypassParity\n";
+}
+
 } // namespace
 
 int main() {
+    dsp::EnableAudioThreadDenormalFlush();
     TestDbConversions();
     TestRingBufferSpscConcurrency();
     TestAdaptiveResampler441To48();
@@ -424,6 +596,8 @@ int main() {
     TestUac1DescriptorsAndAudioLoopback();
     TestUsbipCodecAndIsoTimeline();
     TestResamplerContinuousExactFrames();
+    TestFastPathAndZeroAllocParity();
+    TestSimdDspAndResamplerBypassParity();
     std::cout << "All ScamMixer C++20 Core Tests PASSED.\n";
     return 0;
 }

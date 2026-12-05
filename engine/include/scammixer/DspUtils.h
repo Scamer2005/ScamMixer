@@ -5,7 +5,23 @@
 #include <cstddef>
 #include <cstdint>
 
+#if defined(_M_X64) || defined(_M_IX86) || defined(__SSE2__)
+  #include <xmmintrin.h>
+#endif
+#if defined(_M_X64) || defined(_M_IX86) || defined(__SSE3__)
+  #include <pmmintrin.h>
+#endif
+
 namespace scammixer::dsp {
+
+inline void EnableAudioThreadDenormalFlush() noexcept {
+#if defined(_M_X64) || defined(_M_IX86) || defined(__SSE2__)
+    _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
+#endif
+#if defined(_M_X64) || defined(_M_IX86) || defined(__SSE3__)
+    _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
+#endif
+}
 
 constexpr float kMinDb = -60.0f;
 constexpr float kMaxDb = 12.0f;
@@ -56,6 +72,18 @@ public:
         return current_;
     }
 
+    void AdvanceSilent(size_t steps) noexcept {
+        if (current_ == target_ || steps == 0) {
+            return;
+        }
+        const float factor = std::pow(1.0f - coeff_, static_cast<float>(steps));
+        current_ = target_ + (current_ - target_) * factor;
+        if (std::abs(target_ - current_) < 1.0e-7f) {
+            current_ = target_;
+        }
+    }
+
+    [[nodiscard]] bool IsSettled() const noexcept { return current_ == target_; }
     [[nodiscard]] float Current() const noexcept { return current_; }
 
 private:
@@ -99,5 +127,15 @@ void ConvertFromStereoFloat(
     float* dst,
     uint32_t dstChannels,
     size_t frames) noexcept;
+
+// Vectorized (SSE2) DSP hot-path primitives
+[[nodiscard]] bool IsBufferSilent(const float* src, size_t samples) noexcept;
+void MultiplyBuffer(float* dst, float gain, size_t samples) noexcept;
+void AccumulateBuffer(float* dst, const float* src, size_t samples) noexcept;
+void AccumulateScaledBuffer(float* dst, const float* src, float gain, size_t samples) noexcept;
+void SoftLimitCopy(float* dst, const float* src, size_t samples) noexcept;
+void SoftLimitScaledCopy(float* dst, const float* src, float gain, size_t samples) noexcept;
+void DecodeInt16ToFloat(const int16_t* src, float* dst, size_t samples, float gain = 1.0f) noexcept;
+void EncodeFloatToInt16(const float* src, int16_t* dst, size_t samples, float gain = 1.0f) noexcept;
 
 } // namespace scammixer::dsp

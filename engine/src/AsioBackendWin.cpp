@@ -325,6 +325,11 @@ bool AsioEndpointStream::NeedsReconnect() const noexcept {
 }
 
 void AsioEndpointStream::OnBufferSwitch(long doubleBufferIndex) noexcept {
+    thread_local bool denormalsConfigured = false;
+    if (!denormalsConfigured) {
+        dsp::EnableAudioThreadDenormalFlush();
+        denormalsConfigured = true;
+    }
     if (!running_.load(std::memory_order_acquire) || !mixer_ || channelBuffers_.empty()) {
         return;
     }

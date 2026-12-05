@@ -14,6 +14,28 @@ namespace ScamMixer.App.Controls;
 
 public sealed class VerticalFader : FrameworkElement
 {
+    private static readonly double[] MajorTicks = [12, 6, 0, -6, -12, -24, -40, -60];
+    private static readonly double[] MinorTicks = [9, 3, -3, -9, -18, -32, -50];
+    private static readonly double[] GrooveOffsets = [-6.5, -4.0, 4.0, 6.5];
+
+    private static readonly Typeface NormalTypeface = new(new FontFamily("Consolas"), FontStyles.Normal, FontWeights.Medium, FontStretches.Normal);
+    private static readonly Typeface BoldTypeface = new(new FontFamily("Consolas"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
+
+    private static readonly Brush DefaultAccentBrush = CreateFrozenBrush(0xFF, 0x22, 0xC5, 0x5E);
+    private static readonly Brush DefaultSlotBrush = CreateFrozenBrush(0xFF, 0x07, 0x08, 0x0C);
+    private static readonly Brush DefaultSlotBorderBrush = CreateFrozenBrush(0xFF, 0x27, 0x2D, 0x40);
+    private static readonly Brush DefaultTickBrush = CreateFrozenBrush(0xFF, 0x3C, 0x45, 0x5E);
+    private static readonly Brush DefaultZeroTickBrush = CreateFrozenBrush(0xFF, 0x94, 0xA3, 0xB8);
+    private static readonly Brush DefaultLabelBrush = CreateFrozenBrush(0xFF, 0x94, 0xA3, 0xB8);
+    private static readonly Brush DefaultCapBorderBrush = CreateFrozenBrush(0xFF, 0x5A, 0x66, 0x85);
+    private static readonly Brush DefaultCapSurfaceBrush = CreateFrozenBrush(0xFF, 0x28, 0x2F, 0x42);
+
+    private static readonly Brush InnerSlitBrush = CreateFrozenBrush(0xFF, 0x03, 0x04, 0x06);
+    private static readonly Brush ShadowBrush = CreateFrozenBrush(0x90, 0x00, 0x00, 0x00);
+    private static readonly Pen GrooveDarkPen = CreateFrozenPen(0x66, 0x00, 0x00, 0x00, 1.0);
+    private static readonly Pen GrooveLightPen = CreateFrozenPen(0x28, 0xFF, 0xFF, 0xFF, 0.8);
+    private static readonly Pen CapWhiteHairlinePen = CreateFrozenPen(0xCC, 0xFF, 0xFF, 0xFF, 0.8);
+
     public static readonly DependencyProperty ValueProperty =
         DependencyProperty.Register(
             nameof(Value),
@@ -31,37 +53,48 @@ public sealed class VerticalFader : FrameworkElement
 
     public static readonly DependencyProperty AccentBrushProperty =
         DependencyProperty.Register(nameof(AccentBrush), typeof(Brush), typeof(VerticalFader),
-            new FrameworkPropertyMetadata(new SolidColorBrush(Color.FromRgb(0x22, 0xC5, 0x5E)), FrameworkPropertyMetadataOptions.AffectsRender));
+            new FrameworkPropertyMetadata(DefaultAccentBrush, FrameworkPropertyMetadataOptions.AffectsRender, OnThemeResourceChanged));
 
     public static readonly DependencyProperty SlotBrushProperty =
         DependencyProperty.Register(nameof(SlotBrush), typeof(Brush), typeof(VerticalFader),
-            new FrameworkPropertyMetadata(new SolidColorBrush(Color.FromRgb(0x07, 0x08, 0x0C)), FrameworkPropertyMetadataOptions.AffectsRender));
+            new FrameworkPropertyMetadata(DefaultSlotBrush, FrameworkPropertyMetadataOptions.AffectsRender));
 
     public static readonly DependencyProperty SlotBorderBrushProperty =
         DependencyProperty.Register(nameof(SlotBorderBrush), typeof(Brush), typeof(VerticalFader),
-            new FrameworkPropertyMetadata(new SolidColorBrush(Color.FromRgb(0x27, 0x2D, 0x40)), FrameworkPropertyMetadataOptions.AffectsRender));
+            new FrameworkPropertyMetadata(DefaultSlotBorderBrush, FrameworkPropertyMetadataOptions.AffectsRender, OnThemeResourceChanged));
 
     public static readonly DependencyProperty TickBrushProperty =
         DependencyProperty.Register(nameof(TickBrush), typeof(Brush), typeof(VerticalFader),
-            new FrameworkPropertyMetadata(new SolidColorBrush(Color.FromRgb(0x3C, 0x45, 0x5E)), FrameworkPropertyMetadataOptions.AffectsRender));
+            new FrameworkPropertyMetadata(DefaultTickBrush, FrameworkPropertyMetadataOptions.AffectsRender, OnThemeResourceChanged));
 
     public static readonly DependencyProperty ZeroTickBrushProperty =
         DependencyProperty.Register(nameof(ZeroTickBrush), typeof(Brush), typeof(VerticalFader),
-            new FrameworkPropertyMetadata(new SolidColorBrush(Color.FromRgb(0x94, 0xA3, 0xB8)), FrameworkPropertyMetadataOptions.AffectsRender));
+            new FrameworkPropertyMetadata(DefaultZeroTickBrush, FrameworkPropertyMetadataOptions.AffectsRender, OnThemeResourceChanged));
 
     public static readonly DependencyProperty LabelBrushProperty =
         DependencyProperty.Register(nameof(LabelBrush), typeof(Brush), typeof(VerticalFader),
-            new FrameworkPropertyMetadata(new SolidColorBrush(Color.FromRgb(0x94, 0xA3, 0xB8)), FrameworkPropertyMetadataOptions.AffectsRender));
+            new FrameworkPropertyMetadata(DefaultLabelBrush, FrameworkPropertyMetadataOptions.AffectsRender, OnThemeResourceChanged));
 
     public static readonly DependencyProperty CapBorderBrushProperty =
         DependencyProperty.Register(nameof(CapBorderBrush), typeof(Brush), typeof(VerticalFader),
-            new FrameworkPropertyMetadata(new SolidColorBrush(Color.FromRgb(0x5A, 0x66, 0x85)), FrameworkPropertyMetadataOptions.AffectsRender));
+            new FrameworkPropertyMetadata(DefaultCapBorderBrush, FrameworkPropertyMetadataOptions.AffectsRender, OnThemeResourceChanged));
 
     public static readonly DependencyProperty CapSurfaceBrushProperty =
         DependencyProperty.Register(nameof(CapSurfaceBrush), typeof(Brush), typeof(VerticalFader),
-            new FrameworkPropertyMetadata(new SolidColorBrush(Color.FromRgb(0x28, 0x2F, 0x42)), FrameworkPropertyMetadataOptions.AffectsRender));
+            new FrameworkPropertyMetadata(DefaultCapSurfaceBrush, FrameworkPropertyMetadataOptions.AffectsRender, OnThemeResourceChanged));
 
     private bool _isDragging;
+
+    // Cached render resources invalidated only on theme/DPI change
+    private Pen? _tickPen;
+    private Pen? _zeroPen;
+    private Pen? _slotBorderPen;
+    private Pen? _capBorderPen;
+    private Pen? _accentPen;
+    private Brush? _glowBrush;
+    private Brush? _capBodyBrush;
+    private FormattedText[]? _majorLabels;
+    private double _cachedDpi;
 
     static VerticalFader()
     {
@@ -70,6 +103,7 @@ public sealed class VerticalFader : FrameworkElement
 
     public VerticalFader()
     {
+        SnapsToDevicePixels = true;
         SetResourceReference(SlotBrushProperty, "BgWellBrush");
         SetResourceReference(SlotBorderBrushProperty, "BorderSubtleBrush");
         SetResourceReference(TickBrushProperty, "FaderTickBrush");
@@ -78,6 +112,119 @@ public sealed class VerticalFader : FrameworkElement
         SetResourceReference(CapBorderBrushProperty, "FaderCapBorderBrush");
         SetResourceReference(CapSurfaceBrushProperty, "FaderCapSurfaceBrush");
         Cursor = System.Windows.Input.Cursors.SizeNS;
+    }
+
+    private static Brush CreateFrozenBrush(byte a, byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromArgb(a, r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
+    private static Pen CreateFrozenPen(byte a, byte r, byte g, byte b, double thickness)
+    {
+        var pen = new Pen(CreateFrozenBrush(a, r, g, b), thickness);
+        pen.Freeze();
+        return pen;
+    }
+
+    private static Pen MakeSafePen(Brush brush, double thickness)
+    {
+        var pen = new Pen(brush, thickness);
+        if (pen.CanFreeze) pen.Freeze();
+        return pen;
+    }
+
+    private static void OnThemeResourceChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is VerticalFader fader)
+        {
+            fader.InvalidateRenderCache();
+        }
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        _majorLabels = null;
+    }
+
+    private void InvalidateRenderCache()
+    {
+        _tickPen = null;
+        _zeroPen = null;
+        _slotBorderPen = null;
+        _capBorderPen = null;
+        _accentPen = null;
+        _glowBrush = null;
+        _capBodyBrush = null;
+        _majorLabels = null;
+    }
+
+    private void EnsureRenderCache()
+    {
+        double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        if (Math.Abs(dpi - _cachedDpi) > 0.001)
+        {
+            _cachedDpi = dpi;
+            _majorLabels = null;
+        }
+
+        _tickPen ??= MakeSafePen(TickBrush, 1.0);
+        _zeroPen ??= MakeSafePen(ZeroTickBrush, 1.5);
+        _slotBorderPen ??= MakeSafePen(SlotBorderBrush, 1.0);
+        _capBorderPen ??= MakeSafePen(CapBorderBrush, 1.1);
+        _accentPen ??= MakeSafePen(AccentBrush, 2.4);
+
+        if (_glowBrush is null)
+        {
+            Color accentColor = (AccentBrush as SolidColorBrush)?.Color ?? Color.FromRgb(0x22, 0xC5, 0x5E);
+            var glow = new SolidColorBrush(Color.FromArgb(0x42, accentColor.R, accentColor.G, accentColor.B));
+            glow.Freeze();
+            _glowBrush = glow;
+        }
+
+        if (_capBodyBrush is null)
+        {
+            Color baseColor = (CapSurfaceBrush as SolidColorBrush)?.Color ?? Color.FromRgb(0x28, 0x2F, 0x42);
+            Color hi = Lighten(baseColor, 26);
+            Color midDark = Darken(baseColor, 18);
+            Color bottomHi = Lighten(baseColor, 12);
+
+            var grad = new LinearGradientBrush(
+                new GradientStopCollection
+                {
+                    new GradientStop(hi, 0.0),
+                    new GradientStop(baseColor, 0.25),
+                    new GradientStop(midDark, 0.50),
+                    new GradientStop(baseColor, 0.78),
+                    new GradientStop(bottomHi, 1.0)
+                },
+                new Point(0, 0),
+                new Point(0, 1));
+            grad.Freeze();
+            _capBodyBrush = grad;
+        }
+
+        if (_majorLabels is null)
+        {
+            var labels = new FormattedText[MajorTicks.Length];
+            for (int i = 0; i < MajorTicks.Length; i++)
+            {
+                double db = MajorTicks[i];
+                bool isZero = Math.Abs(db) < 0.01;
+                string txt = db <= -60 ? "-∞" : (db > 0 ? $"+{db:0}" : $"{db:0}");
+                labels[i] = new FormattedText(
+                    txt,
+                    CultureInfo.InvariantCulture,
+                    FlowDirection.RightToLeft,
+                    isZero ? BoldTypeface : NormalTypeface,
+                    isZero ? 10.0 : 9.2,
+                    isZero ? ZeroTickBrush : LabelBrush,
+                    dpi);
+            }
+            _majorLabels = labels;
+        }
     }
 
     public double Value
@@ -152,68 +299,49 @@ public sealed class VerticalFader : FrameworkElement
         double h = ActualHeight;
         if (w <= 20 || h <= 36) return;
 
+        EnsureRenderCache();
+
         const double padY = 14.0;
         double trackHeight = h - padY * 2;
         double trackX = Math.Max(34.0, w * 0.57);
+        double range = Maximum - Minimum;
+        if (range <= 0.0) return;
 
-        // Hardware dB scale ticks (dual-side console markings + 0 dB highlight)
-        double[] majorTicks = [12, 6, 0, -6, -12, -24, -40, -60];
-        double[] minorTicks = [9, 3, -3, -9, -18, -32, -50];
-
-        var tickPen = new Pen(TickBrush, 1.0);
-        var zeroPen = new Pen(ZeroTickBrush, 1.5);
-        var typeface = new Typeface(new FontFamily("Consolas"), FontStyles.Normal, FontWeights.Medium, FontStretches.Normal);
-        var boldTypeface = new Typeface(new FontFamily("Consolas"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
-        double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-
-        foreach (double db in minorTicks)
+        foreach (double db in MinorTicks)
         {
-            double norm = (db - Minimum) / (Maximum - Minimum);
+            double norm = (db - Minimum) / range;
             double y = Math.Round(padY + (1.0 - norm) * trackHeight) + 0.5;
-            dc.DrawLine(tickPen, new Point(trackX - 11, y), new Point(trackX - 7, y));
-            dc.DrawLine(tickPen, new Point(trackX + 7, y), new Point(trackX + 11, y));
+            dc.DrawLine(_tickPen, new Point(trackX - 11, y), new Point(trackX - 7, y));
+            dc.DrawLine(_tickPen, new Point(trackX + 7, y), new Point(trackX + 11, y));
         }
 
-        foreach (double db in majorTicks)
+        for (int i = 0; i < MajorTicks.Length; i++)
         {
-            double norm = (db - Minimum) / (Maximum - Minimum);
+            double db = MajorTicks[i];
+            double norm = (db - Minimum) / range;
             double y = Math.Round(padY + (1.0 - norm) * trackHeight) + 0.5;
             bool isZero = Math.Abs(db) < 0.01;
 
-            Pen linePen = isZero ? zeroPen : tickPen;
+            Pen? linePen = isZero ? _zeroPen : _tickPen;
             double len = isZero ? 17 : 14;
             dc.DrawLine(linePen, new Point(trackX - len, y), new Point(trackX - 7, y));
             dc.DrawLine(linePen, new Point(trackX + 7, y), new Point(trackX + len, y));
 
-            string txt = db <= -60 ? "-∞" : (db > 0 ? $"+{db:0}" : $"{db:0}");
-            var ft = new FormattedText(
-                txt,
-                CultureInfo.InvariantCulture,
-                FlowDirection.RightToLeft,
-                isZero ? boldTypeface : typeface,
-                isZero ? 10.0 : 9.2,
-                isZero ? ZeroTickBrush : LabelBrush,
-                dpi);
+            FormattedText ft = _majorLabels![i];
             dc.DrawText(ft, new Point(trackX - 20, y - ft.Height * 0.5));
         }
 
         // Recessed console fader housing + center mechanical slit
-        var housingRect = new Rect(trackX - 5.5, padY - 2, 11, trackHeight + 4);
-        dc.DrawRoundedRectangle(SlotBrush, new Pen(SlotBorderBrush, 1.0), housingRect, 3.5, 3.5);
-
-        // Deep inner shadow groove
-        var innerSlit = new Rect(trackX - 1.5, padY + 1, 3, trackHeight - 2);
-        dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromRgb(0x03, 0x04, 0x06)), null, innerSlit, 1.5, 1.5);
+        dc.DrawRoundedRectangle(SlotBrush, _slotBorderPen, new Rect(trackX - 5.5, padY - 2, 11, trackHeight + 4), 3.5, 3.5);
+        dc.DrawRoundedRectangle(InnerSlitBrush, null, new Rect(trackX - 1.5, padY + 1, 3, trackHeight - 2), 1.5, 1.5);
 
         // Active theme-colored LED travel strip from bottom up to fader cap
-        double normVal = Math.Clamp((Value - Minimum) / (Maximum - Minimum), 0.0, 1.0);
+        double normVal = Math.Clamp((Value - Minimum) / range, 0.0, 1.0);
         double thumbY = padY + (1.0 - normVal) * trackHeight;
         double fillHeight = (padY + trackHeight) - thumbY;
         if (fillHeight > 1.5)
         {
-            Color accentColor = (AccentBrush as SolidColorBrush)?.Color ?? Color.FromRgb(0x22, 0xC5, 0x5E);
-            var glowBrush = new SolidColorBrush(Color.FromArgb(0x42, accentColor.R, accentColor.G, accentColor.B));
-            dc.DrawRoundedRectangle(glowBrush, null, new Rect(trackX - 3.5, thumbY, 7, fillHeight), 2.5, 2.5);
+            dc.DrawRoundedRectangle(_glowBrush, null, new Rect(trackX - 3.5, thumbY, 7, fillHeight), 2.5, 2.5);
             dc.DrawRoundedRectangle(AccentBrush, null, new Rect(trackX - 1.5, thumbY, 3, fillHeight), 1.5, 1.5);
         }
 
@@ -222,46 +350,24 @@ public sealed class VerticalFader : FrameworkElement
         const double capH = 22.0;
         double capLeft = trackX - capW * 0.5;
         double capTop = thumbY - capH * 0.5;
-        var capRect = new Rect(capLeft, capTop, capW, capH);
 
         // Drop shadow beneath cap
-        var shadowRect = new Rect(capLeft + 1, capTop + 2.5, capW, capH);
-        dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(0x90, 0x00, 0x00, 0x00)), null, shadowRect, 3.5, 3.5);
+        dc.DrawRoundedRectangle(ShadowBrush, null, new Rect(capLeft + 1, capTop + 2.5, capW, capH), 3.5, 3.5);
 
         // Concave metallic body gradient
-        Color baseColor = (CapSurfaceBrush as SolidColorBrush)?.Color ?? Color.FromRgb(0x28, 0x2F, 0x42);
-        Color hi = Lighten(baseColor, 26);
-        Color midDark = Darken(baseColor, 18);
-        Color bottomHi = Lighten(baseColor, 12);
-
-        var capBody = new LinearGradientBrush(
-            new GradientStopCollection
-            {
-                new GradientStop(hi, 0.0),
-                new GradientStop(baseColor, 0.25),
-                new GradientStop(midDark, 0.50),
-                new GradientStop(baseColor, 0.78),
-                new GradientStop(bottomHi, 1.0)
-            },
-            new Point(0, 0),
-            new Point(0, 1));
-
-        dc.DrawRoundedRectangle(capBody, new Pen(CapBorderBrush, 1.1), capRect, 3.5, 3.5);
+        dc.DrawRoundedRectangle(_capBodyBrush, _capBorderPen, new Rect(capLeft, capTop, capW, capH), 3.5, 3.5);
 
         // Tactile grip grooves above and below center line
-        var grooveDark = new Pen(new SolidColorBrush(Color.FromArgb(0x66, 0x00, 0x00, 0x00)), 1.0);
-        var grooveLight = new Pen(new SolidColorBrush(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF)), 0.8);
-        double[] grooveOffsets = [-6.5, -4.0, 4.0, 6.5];
-        foreach (double offset in grooveOffsets)
+        foreach (double offset in GrooveOffsets)
         {
             double gy = Math.Round(thumbY + offset) + 0.5;
-            dc.DrawLine(grooveDark, new Point(capLeft + 5, gy), new Point(capLeft + capW - 5, gy));
-            dc.DrawLine(grooveLight, new Point(capLeft + 5, gy + 0.8), new Point(capLeft + capW - 5, gy + 0.8));
+            dc.DrawLine(GrooveDarkPen, new Point(capLeft + 5, gy), new Point(capLeft + capW - 5, gy));
+            dc.DrawLine(GrooveLightPen, new Point(capLeft + 5, gy + 0.8), new Point(capLeft + capW - 5, gy + 0.8));
         }
 
         // High-contrast glowing center hairline
-        dc.DrawLine(new Pen(AccentBrush, 2.4), new Point(capLeft + 3, thumbY), new Point(capLeft + capW - 3, thumbY));
-        dc.DrawLine(new Pen(new SolidColorBrush(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF)), 0.8), new Point(capLeft + 6, thumbY), new Point(capLeft + capW - 6, thumbY));
+        dc.DrawLine(_accentPen, new Point(capLeft + 3, thumbY), new Point(capLeft + capW - 3, thumbY));
+        dc.DrawLine(CapWhiteHairlinePen, new Point(capLeft + 6, thumbY), new Point(capLeft + capW - 6, thumbY));
     }
 
     private static Color Lighten(Color c, byte amount) => Color.FromRgb(

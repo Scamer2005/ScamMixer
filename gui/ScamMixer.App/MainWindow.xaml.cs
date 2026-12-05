@@ -18,9 +18,13 @@ public partial class MainWindow : Window
         DataContext = _viewModel;
 
         _trayService = new TrayService(this, ExitApplication);
+        bool startMinimized = startMinimizedArg || _viewModel.StartMinimized;
+        _viewModel.SetUiActive(!startMinimized);
         _viewModel.InitializeEngine();
 
-        if (startMinimizedArg || _viewModel.StartMinimized)
+        IsVisibleChanged += (_, _) => UpdateUiActiveState();
+
+        if (startMinimized)
         {
             WindowState = WindowState.Minimized;
             if (_viewModel.MinimizeToTray)
@@ -28,6 +32,11 @@ public partial class MainWindow : Window
                 Loaded += (_, _) => _trayService.HideToTray();
             }
         }
+    }
+
+    private void UpdateUiActiveState()
+    {
+        _viewModel.SetUiActive(IsVisible && WindowState != WindowState.Minimized);
     }
 
     protected override void OnKeyDown(System.Windows.Input.KeyEventArgs e)
@@ -47,6 +56,7 @@ public partial class MainWindow : Window
         {
             _trayService.HideToTray();
         }
+        UpdateUiActiveState();
     }
 
     protected override void OnClosing(CancelEventArgs e)
@@ -55,6 +65,7 @@ public partial class MainWindow : Window
         {
             e.Cancel = true;
             _trayService.HideToTray();
+            UpdateUiActiveState();
             return;
         }
         base.OnClosing(e);

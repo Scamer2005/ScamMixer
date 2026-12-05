@@ -205,6 +205,8 @@ void MixerCore::ProcessBlock(size_t frames) noexcept {
         std::memset(bus.data(), 0, nSamples * sizeof(float));
     }
 
+    std::array<bool, kTotalOutputs> busHasSignal{};
+
     for (uint32_t i = 0; i < kTotalInputs; ++i) {
         const bool enabled = inputControls_[i].enabled.load(std::memory_order_relaxed);
         const bool muted = inputControls_[i].muted.load(std::memory_order_relaxed);
@@ -216,8 +218,10 @@ void MixerCore::ProcessBlock(size_t frames) noexcept {
             inputPrimeWaitBlocks_[i] = 0;
             telemetry_.inputMeters[i] = dsp::MeterStats{};
             inputSmoothers_[i].SetTarget(0.0f);
+            inputSmoothers_[i].AdvanceSilent(nFrames);
             for (uint32_t o = 0; o < kTotalOutputs; ++o) {
                 sendSmoothers_[o][i].SetTarget(0.0f);
+                sendSmoothers_[o][i].AdvanceSilent(nFrames);
             }
             continue;
         }
@@ -254,6 +258,26 @@ void MixerCore::ProcessBlock(size_t frames) noexcept {
             }
         }
 
+        const bool audible = !muted && (!anySoloActive || solo);
+        const float targetGain = audible
+            ? dsp::DbToLinear(inputControls_[i].gainDb.load(std::memory_order_relaxed))
+            : 0.0f;
+        inputSmoothers_[i].SetTarget(targetGain);
+
+        for (uint32_t outIdx = 0; outIdx < kTotalOutputs; ++outIdx) {
+            const bool sendEnabled = inputControls_[i].routeToOutput[outIdx].load(std::memory_order_relaxed);
+            sendSmoothers_[outIdx][i].SetTarget(sendEnabled ? 1.0f : 0.0f);
+        }
+
+        // Fast-path: no frames popped or fully muted and settled -> zero audio signal
+        if (popped == 0 || (targetGain == 0.0f && inputSmoothers_[i].IsSettled())) {
+            inputSmoothers_[i].AdvanceSilent(nFrames);
+            sendSmoothers_[0][i].AdvanceSilent(nFrames);
+            sendSmoothers_[1][i].AdvanceSilent(nFrames);
+            telemetry_.inputMeters[i] = dsp::MeterStats{};
+            continue;
+        }
+
         if (popped < nFrames) {
             std::memset(
                 channelScratch_.data() + popped * kStereoChannels,
@@ -261,34 +285,48 @@ void MixerCore::ProcessBlock(size_t frames) noexcept {
                 (nFrames - popped) * kStereoChannels * sizeof(float));
         }
 
-        const bool audible = !muted && (!anySoloActive || solo);
-        const float targetGain = audible
-            ? dsp::DbToLinear(inputControls_[i].gainDb.load(std::memory_order_relaxed))
-            : 0.0f;
-        inputSmoothers_[i].SetTarget(targetGain);
-
-        for (size_t f = 0; f < nFrames; ++f) {
-            const float g = inputSmoothers_[i].Next();
-            const size_t idx = f * 2;
-            channelScratch_[idx] *= g;
-            channelScratch_[idx + 1] *= g;
+        if (inputSmoothers_[i].IsSettled()) {
+            const float g = inputSmoothers_[i].Current();
+            dsp::MultiplyBuffer(channelScratch_.data(), g, nSamples);
+        } else {
+            for (size_t f = 0; f < nFrames; ++f) {
+                const float g = inputSmoothers_[i].Next();
+                const size_t idx = f * 2;
+                channelScratch_[idx] *= g;
+                channelScratch_[idx + 1] *= g;
+            }
         }
 
         // Pre-bus post-fader channel meter reflects channel's active signal
-        telemetry_.inputMeters[i] = dsp::ComputeStereoMeter(channelScratch_.data(), nFrames);
+        const dsp::MeterStats chMeter = dsp::ComputeStereoMeter(channelScratch_.data(), nFrames);
+        telemetry_.inputMeters[i] = chMeter;
+
+        if (chMeter.peakLeft == 0.0f && chMeter.peakRight == 0.0f) {
+            sendSmoothers_[0][i].AdvanceSilent(nFrames);
+            sendSmoothers_[1][i].AdvanceSilent(nFrames);
+            continue;
+        }
 
         // Route independently into Hardware Output bus (0) and Virtual ScamMixer Out bus (1)
+        const float* ch = channelScratch_.data();
         for (uint32_t outIdx = 0; outIdx < kTotalOutputs; ++outIdx) {
-            const bool sendEnabled = inputControls_[i].routeToOutput[outIdx].load(std::memory_order_relaxed);
-            sendSmoothers_[outIdx][i].SetTarget(sendEnabled ? 1.0f : 0.0f);
-
             float* bus = mixBuses_[outIdx].data();
-            for (size_t f = 0; f < nFrames; ++f) {
-                const float sendGain = sendSmoothers_[outIdx][i].Next();
-                if (sendGain > 0.0f) {
-                    const size_t idx = f * 2;
-                    bus[idx] += channelScratch_[idx] * sendGain;
-                    bus[idx + 1] += channelScratch_[idx + 1] * sendGain;
+            if (sendSmoothers_[outIdx][i].IsSettled()) {
+                const float sendGain = sendSmoothers_[outIdx][i].Current();
+                if (sendGain <= 0.0f) {
+                    continue;
+                }
+                busHasSignal[outIdx] = true;
+                dsp::AccumulateScaledBuffer(bus, ch, sendGain, nSamples);
+            } else {
+                busHasSignal[outIdx] = true;
+                for (size_t f = 0; f < nFrames; ++f) {
+                    const float sendGain = sendSmoothers_[outIdx][i].Next();
+                    if (sendGain > 0.0f) {
+                        const size_t idx = f * 2;
+                        bus[idx] += ch[idx] * sendGain;
+                        bus[idx + 1] += ch[idx + 1] * sendGain;
+                    }
                 }
             }
         }
@@ -301,6 +339,7 @@ void MixerCore::ProcessBlock(size_t frames) noexcept {
 
         if (!outEnabled) {
             outputSmoothers_[outIdx].SetTarget(0.0f);
+            outputSmoothers_[outIdx].AdvanceSilent(nFrames);
             telemetry_.outputMeters[outIdx] = dsp::MeterStats{};
             outputRings_[outIdx].Reset();
             continue;
@@ -311,15 +350,25 @@ void MixerCore::ProcessBlock(size_t frames) noexcept {
             : dsp::DbToLinear(outputControls_[outIdx].gainDb.load(std::memory_order_relaxed));
         outputSmoothers_[outIdx].SetTarget(outGain);
 
-        const float* bus = mixBuses_[outIdx].data();
-        for (size_t f = 0; f < nFrames; ++f) {
-            const float g = outputSmoothers_[outIdx].Next();
-            const size_t idx = f * 2;
-            outScratch_[idx] = dsp::SoftLimit(bus[idx] * g);
-            outScratch_[idx + 1] = dsp::SoftLimit(bus[idx + 1] * g);
+        if (!busHasSignal[outIdx] || (outGain == 0.0f && outputSmoothers_[outIdx].IsSettled())) {
+            outputSmoothers_[outIdx].AdvanceSilent(nFrames);
+            telemetry_.outputMeters[outIdx] = dsp::MeterStats{};
+            std::memset(outScratch_.data(), 0, nSamples * sizeof(float));
+        } else {
+            const float* bus = mixBuses_[outIdx].data();
+            float* outPtr = outScratch_.data();
+            if (outputSmoothers_[outIdx].IsSettled()) {
+                dsp::SoftLimitScaledCopy(outPtr, bus, outputSmoothers_[outIdx].Current(), nSamples);
+            } else {
+                for (size_t f = 0; f < nFrames; ++f) {
+                    const float g = outputSmoothers_[outIdx].Next();
+                    const size_t idx = f * 2;
+                    outPtr[idx] = dsp::SoftLimit(bus[idx] * g);
+                    outPtr[idx + 1] = dsp::SoftLimit(bus[idx + 1] * g);
+                }
+            }
+            telemetry_.outputMeters[outIdx] = dsp::ComputeStereoMeter(outScratch_.data(), nFrames);
         }
-
-        telemetry_.outputMeters[outIdx] = dsp::ComputeStereoMeter(outScratch_.data(), nFrames);
 
         if (outputRings_[outIdx].AvailableWriteFrames() < nFrames) {
             outputRings_[outIdx].Discard(nFrames);

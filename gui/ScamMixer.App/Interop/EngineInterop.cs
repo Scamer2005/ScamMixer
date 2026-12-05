@@ -59,6 +59,36 @@ public static class EngineNative
         public SmChannelTelemetry[] Outputs;
     }
 
+    [StructLayout(LayoutKind.Sequential, Pack = 8)]
+    public struct SmTelemetrySnapshotRaw
+    {
+        public uint Version;
+        public uint Reserved;
+        public ulong Sequence;
+        public uint EngineRunning;
+        public uint MasterSampleRate;
+        public uint ConfiguredBufferFrames;
+        public uint LatencyPreset;
+        public ulong XrunCount;
+        public double CpuLoadPercent;
+        public SmChannelTelemetry Input0;
+        public SmChannelTelemetry Input1;
+        public SmChannelTelemetry Input2;
+        public SmChannelTelemetry Input3;
+        public SmChannelTelemetry Output0;
+        public SmChannelTelemetry Output1;
+
+        public readonly SmChannelTelemetry GetInput(int index) => index switch
+        {
+            0 => Input0,
+            1 => Input1,
+            2 => Input2,
+            _ => Input3
+        };
+
+        public readonly SmChannelTelemetry GetOutput(int index) => index == 0 ? Output0 : Output1;
+    }
+
     [StructLayout(LayoutKind.Sequential, Pack = 8, CharSet = CharSet.Unicode)]
     public struct SmInputConfig
     {
@@ -147,4 +177,7 @@ public static class EngineNative
 
     [DllImport(DllName, CallingConvention = CallingConvention.StdCall)]
     public static extern int SmEngine_ReadTelemetry(nint handle, out SmTelemetrySnapshot outSnapshot);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.StdCall, EntryPoint = "SmEngine_ReadTelemetry")]
+    public static extern int SmEngine_ReadTelemetryRaw(nint handle, out SmTelemetrySnapshotRaw outSnapshot);
 }

@@ -1,4 +1,5 @@
 #include "scammixer/Uac1Device.h"
+#include "scammixer/DspUtils.h"
 #include "scammixer/MixerCore.h"
 
 #include <algorithm>
@@ -329,6 +330,8 @@ void Uac1Device::ResetSessionState() noexcept {
     std::lock_guard<std::mutex> lock(stateMutex_);
     configuration_ = 0;
     altSetting_ = {0, 0, 0};
+    playbackGainLinear_ = Q8VolumeToLinear(playbackVolumeQ8_, playbackMute_);
+    captureGainLinear_ = Q8VolumeToLinear(captureVolumeQ8_, captureMute_);
     playbackRemainderBytes_ = 0;
     captureCarryBytes_ = 0;
     playbackResampler_.Reset();
@@ -501,12 +504,14 @@ Uac1Device::ControlResult Uac1Device::HandleFeatureUnit(
     const bool isPlayback = (setup.IndexHigh() == kEntityPlaybackFeatureUnit);
     bool& mute = isPlayback ? playbackMute_ : captureMute_;
     int16_t& vol = isPlayback ? playbackVolumeQ8_ : captureVolumeQ8_;
+    float& cachedGain = isPlayback ? playbackGainLinear_ : captureGainLinear_;
 
     switch (setup.ValueHigh()) {
     case kSelectorMute:
         if (setup.bRequest == kAudioSetCur) {
             if (outData && outLen >= 1) {
                 mute = (outData[0] != 0);
+                cachedGain = Q8VolumeToLinear(vol, mute);
             }
             return {{}, kUsbipStatusOk};
         }
@@ -530,6 +535,7 @@ Uac1Device::ControlResult Uac1Device::HandleFeatureUnit(
             if (outData && outLen >= 2) {
                 vol = static_cast<int16_t>(
                     static_cast<uint16_t>(outData[0]) | (static_cast<uint16_t>(outData[1]) << 8));
+                cachedGain = Q8VolumeToLinear(vol, mute);
             }
             return {{}, kUsbipStatusOk};
         case kAudioGetCur: return {i16Vec(vol), kUsbipStatusOk};
@@ -565,7 +571,7 @@ size_t Uac1Device::WritePlaybackPcm(const uint8_t* pcmBytes, size_t byteCount) {
         return byteCount;
     }
 
-    const float endpointGain = Q8VolumeToLinear(playbackVolumeQ8_, playbackMute_);
+    const float endpointGain = playbackGainLinear_;
     constexpr float kScale = 1.0f / 32768.0f;
     size_t offset = 0;
     size_t totalFramesIn = 0;
@@ -592,12 +598,25 @@ size_t Uac1Device::WritePlaybackPcm(const uint8_t* pcmBytes, size_t byteCount) {
     const size_t framesToDecode = std::min(alignedFrames, maxProcessFrames - totalFramesIn);
 
     const uint8_t* srcPtr = pcmBytes + offset;
-    for (size_t f = 0; f < framesToDecode; ++f) {
-        const uint8_t* p = srcPtr + f * kFrameBytes;
-        const int16_t l = static_cast<int16_t>(static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8));
-        const int16_t r = static_cast<int16_t>(static_cast<uint16_t>(p[2]) | (static_cast<uint16_t>(p[3]) << 8));
-        playbackFloatIn_[(totalFramesIn + f) * 2 + 0] = static_cast<float>(l) * kScale * endpointGain;
-        playbackFloatIn_[(totalFramesIn + f) * 2 + 1] = static_cast<float>(r) * kScale * endpointGain;
+    if (framesToDecode > 0) {
+        float* dstFloat = playbackFloatIn_.data() + totalFramesIn * kChannels;
+        if (endpointGain == 0.0f) {
+            std::memset(dstFloat, 0, framesToDecode * kChannels * sizeof(float));
+        } else if ((reinterpret_cast<uintptr_t>(srcPtr) & 1u) == 0u) {
+            dsp::DecodeInt16ToFloat(
+                reinterpret_cast<const int16_t*>(srcPtr),
+                dstFloat,
+                framesToDecode * kChannels,
+                endpointGain);
+        } else {
+            for (size_t f = 0; f < framesToDecode; ++f) {
+                const uint8_t* p = srcPtr + f * kFrameBytes;
+                const int16_t l = static_cast<int16_t>(static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8));
+                const int16_t r = static_cast<int16_t>(static_cast<uint16_t>(p[2]) | (static_cast<uint16_t>(p[3]) << 8));
+                dstFloat[f * 2 + 0] = static_cast<float>(l) * kScale * endpointGain;
+                dstFloat[f * 2 + 1] = static_cast<float>(r) * kScale * endpointGain;
+            }
+        }
     }
     totalFramesIn += framesToDecode;
 
@@ -613,14 +632,24 @@ size_t Uac1Device::WritePlaybackPcm(const uint8_t* pcmBytes, size_t byteCount) {
         const double fillErr = (target > 1.0) ? ((avail - target) / target) : 0.0;
         playbackResampler_.UpdateDriftControl(fillErr);
 
-        const size_t resampledFrames = playbackResampler_.ProcessStereo(
-            playbackFloatIn_.data(),
-            totalFramesIn,
-            playbackFloatOut_.data(),
-            playbackFloatOut_.size() / kChannels);
+        const size_t maxOut = playbackFloatOut_.size() / kChannels;
+        const size_t safeFrames = std::min(totalFramesIn, maxOut);
+        if (endpointGain == 0.0f &&
+            playbackResampler_.IsBypass() &&
+            playbackResampler_.IsHistorySilent()) {
+            playbackResampler_.AdvanceSilent(safeFrames);
+            std::memset(playbackFloatOut_.data(), 0, safeFrames * kChannels * sizeof(float));
+            mixer_->PushInputFrames(kVirtualInputIndex, playbackFloatOut_.data(), safeFrames);
+        } else {
+            const size_t resampledFrames = playbackResampler_.ProcessStereo(
+                playbackFloatIn_.data(),
+                totalFramesIn,
+                playbackFloatOut_.data(),
+                maxOut);
 
-        if (resampledFrames > 0) {
-            mixer_->PushInputFrames(kVirtualInputIndex, playbackFloatOut_.data(), resampledFrames);
+            if (resampledFrames > 0) {
+                mixer_->PushInputFrames(kVirtualInputIndex, playbackFloatOut_.data(), resampledFrames);
+            }
         }
     }
 
@@ -631,16 +660,16 @@ void Uac1Device::ReadCapturePcm(uint8_t* outBytes, size_t byteCount) {
     if (!outBytes || byteCount == 0) {
         return;
     }
-    std::memset(outBytes, 0, byteCount);
 
     std::lock_guard<std::mutex> lock(stateMutex_);
     if (configuration_ != kConfigurationValue ||
         altSetting_[kInterfaceStreamingCapture] != 1 ||
         !mixer_) {
+        std::memset(outBytes, 0, byteCount);
         return;
     }
 
-    const float endpointGain = Q8VolumeToLinear(captureVolumeQ8_, captureMute_);
+    const float endpointGain = captureGainLinear_;
     size_t written = 0;
 
     // Drain any partial carry bytes from a previous non-4-byte-aligned request
@@ -670,35 +699,68 @@ void Uac1Device::ReadCapturePcm(uint8_t* outBytes, size_t byteCount) {
         captureFloatIn_.size() / kChannels);
 
     mixer_->PopOutputFrames(kVirtualOutputIndex, captureFloatIn_.data(), wantInFrames);
+
+    // Silence/Mute fast-path: skip resampling and float->int16 PCM encoding completely
+    if (endpointGain == 0.0f ||
+        (captureResampler_.IsBypass() &&
+         captureResampler_.IsHistorySilent() &&
+         dsp::IsBufferSilent(captureFloatIn_.data(), wantInFrames * kChannels))) {
+        if (endpointGain == 0.0f) {
+            captureResampler_.AdvanceSilent(wantInFrames);
+        }
+        std::memset(outBytes + written, 0, remaining);
+        captureCarryBytes_ = 0;
+        return;
+    }
+
     const size_t produced = captureResampler_.ProcessStereo(
         captureFloatIn_.data(),
         wantInFrames,
         captureFloatOut_.data(),
         clampedOutFrames);
     if (produced < clampedOutFrames) {
-        std::fill(
-            captureFloatOut_.begin() + static_cast<ptrdiff_t>(produced * kChannels),
-            captureFloatOut_.begin() + static_cast<ptrdiff_t>(clampedOutFrames * kChannels),
-            0.0f);
+        std::memset(
+            captureFloatOut_.data() + produced * kChannels,
+            0,
+            (clampedOutFrames - produced) * kChannels * sizeof(float));
     }
 
-    auto encodeFrame = [&](size_t frameIdx, uint8_t dst[kFrameBytes]) {
-        const float l = std::clamp(captureFloatOut_[frameIdx * 2 + 0] * endpointGain, -1.0f, 1.0f);
-        const float r = std::clamp(captureFloatOut_[frameIdx * 2 + 1] * endpointGain, -1.0f, 1.0f);
-        const int16_t sL = static_cast<int16_t>(std::lrintf(l * 32767.0f));
-        const int16_t sR = static_cast<int16_t>(std::lrintf(r * 32767.0f));
-        dst[0] = static_cast<uint8_t>(static_cast<uint16_t>(sL) & 0xFFu);
-        dst[1] = static_cast<uint8_t>((static_cast<uint16_t>(sL) >> 8) & 0xFFu);
-        dst[2] = static_cast<uint8_t>(static_cast<uint16_t>(sR) & 0xFFu);
-        dst[3] = static_cast<uint8_t>((static_cast<uint16_t>(sR) >> 8) & 0xFFu);
-    };
-
-    for (size_t f = 0; f < neededOutFrames && f < clampedOutFrames; ++f) {
-        encodeFrame(f, outBytes + written + f * kFrameBytes);
+    const size_t bulkFrames = std::min(neededOutFrames, clampedOutFrames);
+    if (bulkFrames > 0) {
+        uint8_t* bulkDst = outBytes + written;
+        if ((reinterpret_cast<uintptr_t>(bulkDst) & 1u) == 0u) {
+            dsp::EncodeFloatToInt16(
+                captureFloatOut_.data(),
+                reinterpret_cast<int16_t*>(bulkDst),
+                bulkFrames * kChannels,
+                endpointGain);
+        } else {
+            for (size_t f = 0; f < bulkFrames; ++f) {
+                const float l = std::clamp(captureFloatOut_[f * 2 + 0] * endpointGain, -1.0f, 1.0f);
+                const float r = std::clamp(captureFloatOut_[f * 2 + 1] * endpointGain, -1.0f, 1.0f);
+                const int16_t sL = static_cast<int16_t>(std::lrintf(l * 32767.0f));
+                const int16_t sR = static_cast<int16_t>(std::lrintf(r * 32767.0f));
+                bulkDst[f * 4 + 0] = static_cast<uint8_t>(static_cast<uint16_t>(sL) & 0xFFu);
+                bulkDst[f * 4 + 1] = static_cast<uint8_t>((static_cast<uint16_t>(sL) >> 8) & 0xFFu);
+                bulkDst[f * 4 + 2] = static_cast<uint8_t>(static_cast<uint16_t>(sR) & 0xFFu);
+                bulkDst[f * 4 + 3] = static_cast<uint8_t>((static_cast<uint16_t>(sR) >> 8) & 0xFFu);
+            }
+        }
+        if (bulkFrames < neededOutFrames) {
+            const size_t zeroStart = bulkFrames * kFrameBytes;
+            std::memset(bulkDst + zeroStart, 0, remaining - zeroStart);
+        }
     }
 
     if (tailBytes > 0 && neededOutFrames < clampedOutFrames) {
-        encodeFrame(neededOutFrames, captureFrame_.data());
+        const float l = std::clamp(captureFloatOut_[neededOutFrames * 2 + 0] * endpointGain, -1.0f, 1.0f);
+        const float r = std::clamp(captureFloatOut_[neededOutFrames * 2 + 1] * endpointGain, -1.0f, 1.0f);
+        const int16_t sL = static_cast<int16_t>(std::lrintf(l * 32767.0f));
+        const int16_t sR = static_cast<int16_t>(std::lrintf(r * 32767.0f));
+        captureFrame_[0] = static_cast<uint8_t>(static_cast<uint16_t>(sL) & 0xFFu);
+        captureFrame_[1] = static_cast<uint8_t>((static_cast<uint16_t>(sL) >> 8) & 0xFFu);
+        captureFrame_[2] = static_cast<uint8_t>(static_cast<uint16_t>(sR) & 0xFFu);
+        captureFrame_[3] = static_cast<uint8_t>((static_cast<uint16_t>(sR) >> 8) & 0xFFu);
         std::memcpy(outBytes + byteCount - tailBytes, captureFrame_.data(), tailBytes);
         captureCarryBytes_ = kFrameBytes - tailBytes;
     }

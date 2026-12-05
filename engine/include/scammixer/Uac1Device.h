@@ -127,8 +127,10 @@ private:
 
     bool playbackMute_{false};
     int16_t playbackVolumeQ8_{0};
+    float playbackGainLinear_{1.0f};
     bool captureMute_{false};
     int16_t captureVolumeQ8_{0};
+    float captureGainLinear_{1.0f};
 
     AdaptiveResampler playbackResampler_;
     AdaptiveResampler captureResampler_;
